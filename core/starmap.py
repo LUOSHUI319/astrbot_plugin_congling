@@ -38,7 +38,14 @@ class StarMapSync:
 
     # ------------------------------------------------------------ 路径
     def root(self) -> Path | None:
-        raw = str(self.config.str("qq_extra.star_map_dir", "") or "").strip()
+        # 键路径统一到 memory.star_map_dir（默认表与配置面板都在 memory 下）。
+        # 早期代码读的是 qq_extra.star_map_dir，两边对不上，等于这个开关永远读不到；
+        # 这里保留回退，免得已经手改过 qq_extra 的部署突然失效。
+        raw = str(
+            self.config.str("memory.star_map_dir", "")
+            or self.config.str("qq_extra.star_map_dir", "")
+            or ""
+        ).strip()
         if not raw:
             return None
         path = Path(raw)

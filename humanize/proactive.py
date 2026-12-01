@@ -791,3 +791,98 @@ class Proactive:
         if hours < 48:
             return f"{hours} 小时"
         return f"{hours // 24} 天"
+
+    # ================================================================ 对外代发
+    async def send_external(self, umo: str, text: str, *, source: str = "fish") -> dict:
+        """替外部插件（鱼的心）把一句写好的话发出去。
+
+        和 `send_one()` 的区别：**不自己 compose**。鱼那边已经把内容生成好了
+        （它读真实对话、挑话题线、自检重写），这里只负责按这个房间的规矩送出去：
+        守卫清理 → 分句 → 逐条发 → 归档 → 记日志 → 加好感。
+
+        这样她主动说的话和回你的话才会是同一个风格（都不带句末句号、都不带 emoji）。
+        """
+        body = (text or "").strip()
+        if not body:
+            return {"ok": False, "error": "空内容"}
+
+        # 守卫：去 emoji / 去句末句号 / 禁用语。这是"同一个人的说话风格"的关键一步。
+        guard = getattr(self.plugin, "guard", None)
+        if guard is not None:
+            try:
+                body = guard.clean(body)
+            except Exception as exc:
+                logger.debug(f"[congling] 代发守卫跳过: {exc!r}")
+        if not body.strip():
+            return {"ok": False, "error": "清理后没内容了"}
+
+        kind = "group" if ":GroupMessage:" in umo else "private"
+        composer = getattr(self.plugin, "composer", None)
+        if composer is not None:
+            try:
+                parts = composer.split(body, kind)
+            except Exception:
+                parts = [body]
+        else:
+            parts = [body]
+        parts = [p for p in parts if p and p.strip()][:3]
+        if not parts:
+            return {"ok": False, "error": "分句后是空的"}
+
+        context = getattr(self.plugin, "context", None)
+        if context is None or not hasattr(context, "send_message"):
+            return {"ok": False, "error": "拿不到发送通道"}
+
+        from astrbot.api.event import MessageChain
+        from astrbot.api.message_components import Plain
+
+        # 归档要真实 session_id，别拿 source 标记去占位
+        session_id = str(umo or "").rsplit(":", 1)[-1].strip()
+        sent: list[str] = []
+        for index, part in enumerate(parts):
+            if index:
+                await asyncio.sleep(random.uniform(0.8, 2.2))
+            ok = False
+            for attempt in range(2):
+                try:
+                    response = await context.send_message(umo, MessageChain([Plain(text=part)]))
+                    if response is False or (
+                        isinstance(response, dict)
+                        and (
+                            response.get("ok") is False
+                            or response.get("success") is False
+                            or response.get("status") == "failed"
+                            or response.get("retcode", 0) not in (0, "0")
+                        )
+                    ):
+                        raise RuntimeError("发送通道报告失败")
+                    ok = True
+                    break
+                except Exception as exc:
+                    logger.warning(f"[congling] 代发失败({attempt + 1}/2): {exc_brief(exc)}")
+                    await asyncio.sleep(1.5)
+            if not ok:
+                break
+            sent.append(part)
+
+        if not sent:
+            return {"ok": False, "error": "发送失败"}
+
+        joined = " ".join(sent)
+        # 以下三步都失败也不影响"已经发出去了"这个事实，所以各自兜住
+        for coro, label in (
+            (self._archive(session_id, umo, joined, kind), "归档"),
+            (self._log(session_id, umo, source, joined), "日志"),
+        ):
+            try:
+                await coro
+            except Exception as exc:
+                logger.debug(f"[congling] 代发{label}失败: {exc!r}")
+        if kind == "private":
+            try:
+                await self._bump_affinity(session_id)
+            except Exception as exc:
+                logger.debug(f"[congling] 代发加好感失败: {exc!r}")
+
+        logger.info(f"[congling] 代发一句（source={source} umo={umo} 段数={len(sent)}）")
+        return {"ok": True, "parts": len(sent)}

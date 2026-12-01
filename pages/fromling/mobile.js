@@ -526,7 +526,7 @@
         '<div class="m-hero-row">' +
           "<div>" +
             '<h1 class="m-hero-name">' + txt(persona.name, "她") + "</h1>" +
-            '<p class="m-hero-meta">v' + txt(health.version, "1.3.1") +
+            '<p class="m-hero-meta">v' + txt(health.version, "1.4.5") +
               " · 已运行 " + esc(durationText(health.uptime)) +
               " · " + (asleep ? "正在睡" : "醒着") + "</p>" +
           "</div>" +
@@ -1118,7 +1118,7 @@
           '<span class="m-nav-ico" style="width:40px;height:40px;border-radius:12px"><svg><use href="#i-user"/></svg></span>' +
           '<div style="flex:1 1 auto;min-width:0">' +
             '<div style="font-family:var(--m-serif);font-size:18px;font-weight:600">' + txt(persona.name, "她") + "</div>" +
-            '<div style="font-size:11.5px;color:var(--m-ink-4)">v' + txt(health.version, "1.3.1") + " · 已运行 " + esc(durationText(health.uptime)) + "</div>" +
+            '<div style="font-size:11.5px;color:var(--m-ink-4)">v' + txt(health.version, "1.4.5") + " · 已运行 " + esc(durationText(health.uptime)) + "</div>" +
           "</div>" +
           '<button class="m-btn" type="button" data-act="open" data-page="persona">看人格</button>' +
         "</section>" +
@@ -1128,14 +1128,16 @@
           row("user", "人格", "名字、身份设定、风格与禁忌", 'data-act="open" data-page="persona"') +
           row("sliders", "设置", "全部配置项，按组翻", 'data-act="open" data-page="settings"') +
           row("memory", "永久记忆", "不会淡忘的那一档，单独看", 'data-act="open" data-page="permanent"') +
-          row("tool", "工具", "实用查询能力与试跑", 'data-act="open" data-page="tools"') +
+          row("tool", "工具", "实用查询能力，能不能用", 'data-act="open" data-page="tools"') +
           row("heart", "好感度", "按记忆和频次结算的关系分数", 'data-act="open" data-page="affinity"') +
+          row("user", "人物关系", "她怎么称呼谁、名额还剩几个", 'data-act="open" data-page="relation"') +
           row("mail", "主动找人", "谁会收到、今天发了几条", 'data-act="open" data-page="proactive"') +
         "</div>" +
 
         '<div class="m-group-head">看状态</div>' +
         '<div class="m-card">' +
           row("qzone", "QQ 空间", "登录态、说说、发一条", 'data-act="open" data-page="qzone"') +
+          row("tool", "群管", "禁言、撤回、进群欢迎按群设置", 'data-act="open" data-page="admin"') +
           row("pulse", "诊断", "最近一条决策轨迹，排查不生效", 'data-act="open" data-page="diag"') +
           row("desktop", "桌面面板", "功能更全，适合电脑上用", 'data-act="open-desktop"') +
         "</div>" +
@@ -1143,7 +1145,7 @@
         '<div class="m-group-head">关于</div>' +
         '<div class="m-card">' +
           row("spark", "更新日志", "这一版改了什么、修了什么", 'data-act="open" data-page="changelog"') +
-          row("spark", "版本", "从绫开始 v" + txt(health.version, "1.3.1"), 'data-act="open" data-page="about"') +
+          row("spark", "版本", "从绫开始 v" + txt(health.version, "1.4.5"), 'data-act="open" data-page="about"') +
         "</div>" +
         footHTML() +
       "</div>"
@@ -1462,6 +1464,148 @@
     });
   }
 
+  /* ------------------------------------------------------------------ 子页：人物关系 */
+  PAGES.relation = {
+    title: "人物关系",
+    render: function () {
+      return apiGet("relation/list").then(function (data) {
+        if (data.enabled === false) {
+          return '<div class="m-page"><div class="m-empty">关系模块没开。去设置 → 人物与关系里打开</div></div>';
+        }
+        var items = data.items || [];
+
+        /* 容量：恋人 1/1 这种，超了标红 */
+        var caps = Object.keys(data.capacity || {})
+          .map(function (key) {
+            var c = data.capacity[key] || {};
+            return (
+              '<div class="m-kv"><span class="m-kv-k">' + esc(c.label || key) + "</span>" +
+                '<span class="m-kv-v" style="color:' + (c.over ? "var(--m-warn)" : "inherit") + '">' +
+                  esc(String(c.used || 0)) + " / " + esc(String(c.max || 0)) +
+                  (c.over ? " · 超了" : "") + "</span></div>"
+            );
+          })
+          .join("");
+
+        var rows = items.length
+          ? items.map(function (it) {
+              var label = it.custom_label || it.label || it.primary_type || "";
+              var call = it.my_call ? "我叫她「" + it.my_call + "」" : "";
+              if (it.their_call) call += (call ? " · " : "") + "她叫我「" + it.their_call + "」";
+              return (
+                '<button class="m-nav-row" type="button" data-act="open" data-page="relation-one" data-uid="' + esc(it.user_id) + '">' +
+                  '<span class="m-nav-ico"><svg><use href="#i-user"/></svg></span>' +
+                  '<span class="m-nav-txt"><span class="m-nav-name">' + esc(it.name || it.user_id) + "</span>" +
+                    '<span class="m-nav-desc">' + esc(call || "还没定怎么称呼") + "</span></span>" +
+                  '<span class="m-nav-val">' + esc(label) + "</span>" +
+                "</button>"
+              );
+            }).join("")
+          : '<div class="m-empty">还没有记下任何人</div>';
+
+        return (
+          '<div class="m-page">' +
+            (caps ? '<div class="m-sec-head"><span class="m-sec-title">名额</span></div><div class="m-card m-card-pad">' + caps + "</div>" : "") +
+            '<div class="m-sec-head"><span class="m-sec-title">认识的人</span><span class="m-sec-more">' + esc(String(items.length)) + " 个</span></div>" +
+            '<div class="m-card">' + rows + "</div>" +
+          "</div>"
+        );
+      });
+    },
+  };
+
+  PAGES["relation-one"] = {
+    title: "关系详情",
+    render: function (opts) {
+      var uid = (opts && opts.uid) || "";
+      return apiGet("relation/list").then(function (data) {
+        var it = (data.items || []).filter(function (x) { return String(x.user_id) === String(uid); })[0];
+        if (!it) return '<div class="m-page"><div class="m-empty">这个人不在名单里了</div></div>';
+        var types = (data.types || []).map(function (t) {
+          return t.label || t.key;
+        }).join(" / ") || "—";
+        var mine = (it.rel_types || []).map(function (k) {
+          var hit = (data.types || []).filter(function (t) { return t.key === k; })[0];
+          return hit ? (hit.label || k) : k;
+        }).join("、") || "未设定";
+
+        return (
+          '<div class="m-page">' +
+            '<div class="m-card m-card-pad">' +
+              '<div class="m-kv"><span class="m-kv-k">名字</span><span class="m-kv-v">' + esc(it.name || "") + "</span></div>" +
+              '<div class="m-kv"><span class="m-kv-k">关系</span><span class="m-kv-v">' + esc(mine) + "</span></div>" +
+              (it.custom_label ? '<div class="m-kv"><span class="m-kv-k">自定义称呼</span><span class="m-kv-v">' + esc(it.custom_label) + "</span></div>" : "") +
+              '<div class="m-kv"><span class="m-kv-k">我叫她</span><span class="m-kv-v">' + esc(it.my_call || "—") + "</span></div>" +
+              '<div class="m-kv"><span class="m-kv-k">她叫我</span><span class="m-kv-v">' + esc(it.their_call || "—") + "</span></div>" +
+              '<div class="m-kv"><span class="m-kv-k">关系阶段</span><span class="m-kv-v">' + esc(it.stage_name || "—") +
+                ' <span style="font-size:11px;color:var(--m-ink-4)">分数 ' + esc(String(Math.round(Number(it.score) || 0))) + "</span></span></div>" +
+              '<div class="m-kv"><span class="m-kv-k">聊过</span><span class="m-kv-v">' + esc(String(it.msg_count || 0)) + " 条 · " +
+                esc(it.last_talk_at ? agoOf(it.last_talk_at) : "还没聊过") + "</span></div>" +
+              '<div class="m-kv"><span class="m-kv-k">可选类型</span><span class="m-kv-v" style="font-size:11.5px">' + esc(types) + "</span></div>" +
+            "</div>" +
+            '<div class="m-btn-row">' +
+              '<button class="m-btn" type="button" data-act="relation-pin" data-uid="' + esc(uid) + '">' + (Number(it.pinned) ? "取消置顶" : "置顶") + "</button>" +
+              '<button class="m-btn is-danger" type="button" data-act="relation-del" data-uid="' + esc(uid) + '">删掉这条</button>' +
+            "</div>" +
+            '<div class="m-empty" style="padding:10px 4px 0;text-align:left;font-size:12px">改关系类型和称呼在桌面面板的「人物」页做</div>' +
+          "</div>"
+        );
+      });
+    },
+  };
+
+  /* ------------------------------------------------------------------ 子页：群管 */
+  PAGES.admin = {
+    title: "群管",
+    render: function () {
+      return apiGet("admin/overview").then(function (data) {
+        if (!data.ready) return '<div class="m-page"><div class="m-empty">群管模块没起来</div></div>';
+
+        var feats = (data.features || []).map(function (f) {
+          var cmds = (f.commands || []).map(function (c) { return '<span class="m-tag">' + esc(c) + "</span>"; }).join(" ");
+          return (
+            '<div class="m-item"><span class="m-item-main">' +
+              '<span class="m-item-title">' + esc(f.title) + ' <span class="m-tag">原生</span></span>' +
+              '<span class="m-item-sub">' + esc(f.desc) + "</span>" +
+              (cmds ? '<span class="m-item-sub">' + cmds + "</span>" : "") +
+            "</span></div>"
+          );
+        }).join("");
+
+        var w = data.welcome || {};
+        var groups = (data.groups || []).map(function (g) {
+          return (
+            '<button class="m-nav-row" type="button" data-act="admin-group" data-gid="' + esc(g.group_id) + '">' +
+              '<span class="m-nav-txt"><span class="m-nav-name">' + esc(g.group_id) + "</span>" +
+                '<span class="m-nav-desc">' + esc(clip(String(g.text || "").split("\n")[0], 30)) + "</span></span>" +
+              '<span class="m-nav-val">' + (g.overridden ? "自定义" : "默认") + "</span>" +
+            "</button>"
+          );
+        }).join("");
+
+        return (
+          '<div class="m-page">' +
+            '<div class="m-sec-head"><span class="m-sec-title">功能</span><span class="m-sec-more">' + esc(String((data.features || []).length)) + " 项</span></div>" +
+            '<div class="m-card">' + feats + "</div>" +
+
+            '<div class="m-sec-head"><span class="m-sec-title">进群欢迎</span><span class="m-sec-more">' +
+              esc(String(w.groups_overridden || 0)) + " 个群自定义</span></div>" +
+            '<div class="m-card">' +
+              '<button class="m-nav-row" type="button" data-act="admin-default">' +
+                '<span class="m-nav-txt"><span class="m-nav-name">默认欢迎语</span>' +
+                  '<span class="m-nav-desc">' + esc(clip(String(w.default_text || "").split("\n")[0], 30)) + "</span></span>" +
+                '<span class="m-nav-val">' + (w.enabled ? "开" : "关") + "</span>" +
+              "</button>" +
+            "</div>" +
+
+            '<div class="m-sec-head"><span class="m-sec-title">按群设置</span><span class="m-sec-more">' + esc(String((data.groups || []).length)) + " 个群</span></div>" +
+            '<div class="m-card">' + (groups || '<div class="m-empty">还没有群记录</div>') + "</div>" +
+          "</div>"
+        );
+      });
+    },
+  };
+
   /* ------------------------------------------------------------------ 子页：工具 */
   PAGES.tools = {
     title: "工具",
@@ -1471,15 +1615,14 @@
         if (!items.length) return '<div class="m-page"><div class="m-empty">工具模块没就绪</div></div>';
         var rows = items.map(function (item) {
           var name = String(item.name || item.id || "");
-          var enabled = item.enabled !== false;
+          var enabled = item.available !== undefined ? !!item.available : item.enabled !== false;
           return (
             '<div class="m-item">' +
               '<span class="m-item-main">' +
                 '<span class="m-item-title">' + esc(item.title || item.description || name) +
-                  (enabled ? "" : ' <span class="m-tag">关</span>') + "</span>" +
+                  (enabled ? ' <span class="m-tag">可用</span>' : ' <span class="m-tag">关</span>') + "</span>" +
                 '<span class="m-item-sub">' + esc(String(name)) + (item.group ? " · " + esc(String(item.group)) : "") + "</span>" +
               "</span>" +
-              '<button class="m-tag" type="button" data-act="tool-run" data-name="' + esc(name) + '">试跑</button>' +
             "</div>"
           );
         }).join("");
@@ -1497,19 +1640,27 @@
         var ranking = data.ranking || [];
         var rows = ranking.map(function (item) {
           var stage = num(item.stage);
+          var key = String(item.subject_key || item.key || "");
           return (
-            '<div class="m-item">' +
-              '<span class="m-item-main"><span class="m-item-title">' + esc(String(item.name || item.subject_key)) +
+            '<button class="m-nav-row" type="button" data-act="affinity-edit" data-key="' + esc(key) +
+              '" data-name="' + esc(String(item.name || key)) + '" data-score="' + esc(String(num(item.score))) +
+              '" data-stage="' + esc(String(stage)) + '">' +
+              '<span class="m-nav-txt"><span class="m-nav-name">' + esc(String(item.name || key)) +
                 ' <span class="m-tag is-accent">' + esc(String(item.stage_name || (names[stage] || ""))) + "</span></span>" +
-                '<span class="m-item-sub">累计 ' + esc(String(num(item.score))) + " 分</span></span>" +
-              '<span class="m-item-side" style="align-self:center">' + esc(String(names[stage] || "")) + "</span>" +
-            "</div>"
+                '<span class="m-nav-desc">累计 ' + esc(String(num(item.score))) + " 分</span></span>" +
+              '<svg class="m-chev" width="15" height="15"><use href="#i-chevron"/></svg>' +
+            "</button>"
           );
         }).join("");
         return (
           '<div class="m-page">' +
-            '<div class="m-empty" style="padding:6px 4px 0;text-align:left;font-size:12px">' +
-              "阶段：" + esc((names || []).join(" → ")) + "<br>只统计已确认的主体；手改是否冻结看设置里 memory.affinity 那组</div>" +
+            '<div class="m-card m-card-pad">' +
+              '<div style="font-size:12px;color:var(--m-ink-3);line-height:1.7">阶段：' +
+                esc((names || []).join(" → ")) + "</div>" +
+              '<button class="m-btn is-block" type="button" data-act="affinity-settle" style="margin-top:10px">立即结算一次</button>' +
+              '<div class="m-field-hint" style="margin-top:6px">按记忆和聊天频次重算一遍，平时是每天自动跑的</div>' +
+            "</div>" +
+            '<div class="m-sec-head"><span class="m-sec-title">排行榜</span><span class="m-sec-more">点一行可改</span></div>' +
             '<div class="m-card">' + (rows || '<div class="m-empty">还没有人上榜</div>') + "</div>" +
           "</div>"
         );
@@ -1556,7 +1707,9 @@
         return (
           '<div class="m-page">' +
             '<div class="m-card"><div class="m-kv"><span class="m-kv-k">总开关</span><span class="m-kv-v">' +
-              (state.enabled ? "开着" : "关着") + "</span></div>" +
+              (state.enabled ? "开着" : "关着") +
+              ' <button class="m-tag" type="button" data-act="proactive-mute" data-on="' + (state.enabled ? "1" : "0") + '">' +
+              (state.enabled ? "暂停" : "恢复") + "</button></span></div>" +
               '<div class="m-kv"><span class="m-kv-k">今天已发</span><span class="m-kv-v m-mono">' + esc(String(num(state.sent_today))) + "</span></div>" +
               '<div class="m-kv"><span class="m-kv-k">每日上限</span><span class="m-kv-v m-mono">' + esc(String(num(state.daily_cap))) + "</span></div>" +
             "</div>" +
@@ -1711,7 +1864,7 @@
             '<section class="m-card m-card-pad" style="text-align:center;padding:26px 18px">' +
               '<img src="./logo.png" alt="" style="width:58px;height:58px;border-radius:16px;margin:0 auto 12px" />' +
               '<div style="font-family:var(--m-serif);font-size:21px;font-weight:600">从绫开始</div>' +
-              '<div style="margin-top:6px;font-size:12px;color:var(--m-ink-3)">把「会聊天」做到像人 · v' + txt(health.version, "1.3.1") + " 测试版</div>" +
+              '<div style="margin-top:6px;font-size:12px;color:var(--m-ink-3)">把「会聊天」做到像人 · v' + txt(health.version, "1.4.5") + " 测试版</div>" +
               '<div style="margin-top:12px;font-size:11.5px;color:var(--m-ink-4)">洛水 &amp; 望山 一起写的</div>' +
             "</section>" +
             '<div class="m-card">' +
@@ -1818,7 +1971,10 @@
         goTab(node.dataset.tab);
         return;
       case "open":
-        openPage(node.dataset.page, { group: node.dataset.group });
+        openPage(node.dataset.page, {
+          group: node.dataset.group,
+          uid: node.dataset.uid,
+        });
         return;
       case "open-desktop":
         /* 带 ?desk=1：桌面版看到它就不再把人送回手机版，两边不会来回弹 */
@@ -2015,24 +2171,142 @@
       case "mem-level":
         return;
 
-      /* 工具 */
-      case "tool-run":
+      /* 人物关系 */
+      case "relation-pin":
         node.classList.add("is-loading");
-        apiPost("tools/test", { name: node.dataset.name }).then(function (data) {
-          node.classList.remove("is-loading");
-          openSheet({
-            title: "试跑 · " + node.dataset.name,
-            body: '<pre class="m-mono" style="white-space:pre-wrap;word-break:break-word;margin:0;font-size:12.5px;line-height:1.7">' +
-              esc(data.ok ? (data.text || "（没输出）") : (data.error || "失败")) + "</pre>" +
-              (data.ms ? '<div class="m-field-hint" style="margin-top:10px">耗时 ' + esc(Number(data.ms).toFixed(2)) + " 秒</div>" : ""),
-          });
-        }).catch(function (err) {
-          node.classList.remove("is-loading");
-          toast(err.message || "跑失败", "err");
+        apiPost("relation/pin", { user_id: node.dataset.uid })
+          .then(function () { toast("已切换置顶", "ok"); openPage("relation-one", { uid: node.dataset.uid }); })
+          .catch(function (err) { node.classList.remove("is-loading"); toast(err.message, "err"); });
+        return;
+      case "relation-del":
+        ask("删了之后她就不知道你们是什么关系了，要重新记。", {
+          title: "删掉这条关系？", ok: "删掉", cancel: "先留着", danger: true,
+        }).then(function (yes) {
+          if (!yes) return;
+          apiPost("relation/delete", { user_id: node.dataset.uid })
+            .then(function () { toast("已删", "ok"); openPage("relation"); })
+            .catch(function (err) { toast(err.message, "err"); });
         });
         return;
 
-      /* 主动找人 */
+      case "proactive-mute":
+        node.classList.add("is-loading");
+        apiPost("proactive/mute", { enabled: node.dataset.on !== "1" })
+          .then(function () { toast("已切换", "ok"); openPage("proactive"); })
+          .catch(function (err) { node.classList.remove("is-loading"); toast(err.message, "err"); });
+        return;
+
+      /* 好感度 */
+      case "affinity-settle":
+        node.classList.add("is-loading");
+        apiPost("affinity/settle", {})
+          .then(function (data) {
+            node.classList.remove("is-loading");
+            toast("结算完成" + (data && data.updated != null ? " · " + data.updated + " 人" : ""), "ok");
+            openPage("affinity");
+          })
+          .catch(function (err) { node.classList.remove("is-loading"); toast(err.message, "err"); });
+        return;
+
+      case "affinity-edit":
+        openSheet({
+          title: node.dataset.name || "好感度",
+          body:
+            '<div class="m-field"><div class="m-field-label">分数</div>' +
+            '<input class="m-input" id="m-aff-score" type="number" step="1" /></div>' +
+            '<div class="m-field-hint">改完保存立刻生效；负数会被夹到 0</div>',
+          foot:
+            '<button class="m-btn is-danger" id="m-aff-del" type="button">从榜单删掉</button>' +
+            '<button class="m-btn is-primary" id="m-aff-save" type="button">保存</button>',
+          onOpen: function () {
+            var inp = document.getElementById("m-aff-score");
+            if (inp) inp.value = node.dataset.score || "0";
+            $("#m-aff-save").onclick = function () {
+              apiPost("affinity/save", {
+                key: node.dataset.key,
+                score: Number(inp ? inp.value : 0),
+                stage: Number(node.dataset.stage || 0),
+              }).then(function () { closeSheet(); toast("已保存", "ok"); openPage("affinity"); })
+                .catch(function (err) { toast(err.message, "err"); });
+            };
+            $("#m-aff-del").onclick = function () {
+              closeSheet();
+              ask("只删好感这一条，记忆和画像都还在；下次真聊起来会被重新算回来。", {
+                title: "从榜单删掉？", ok: "删掉", danger: true,
+              }).then(function (yes) {
+                if (!yes) return;
+                apiPost("affinity/remove", { key: node.dataset.key })
+                  .then(function () { toast("已删", "ok"); openPage("affinity"); })
+                  .catch(function (err) { toast(err.message, "err"); });
+              });
+            };
+          },
+        });
+        return;
+
+      /* 群管 */
+      case "admin-group":
+        node.classList.add("is-loading");
+        apiGet("admin/overview").then(function (data) {
+          node.classList.remove("is-loading");
+          var g = ((data.groups || []).filter(function (x) { return String(x.group_id) === String(node.dataset.gid); })[0]) || {};
+          openSheet({
+            title: "群 " + (g.group_id || ""),
+            body:
+              '<div class="m-field"><div class="m-field-label">这个群的欢迎语</div>' +
+              '<textarea class="m-textarea" id="m-wel-text" style="min-height:140px" placeholder="留空 = 跟随默认"></textarea>' +
+              '<div class="m-field-hint">留空保存就是改回跟随默认；{nickname} 会替换成群昵称</div></div>',
+            foot:
+              '<button class="m-btn is-ghost" id="m-wel-cancel" type="button">取消</button>' +
+              '<button class="m-btn is-primary" id="m-wel-save" type="button">保存</button>',
+            onOpen: function () {
+              var ta = document.getElementById("m-wel-text");
+              if (ta) ta.value = g.overridden ? String(g.text || "") : "";
+              $("#m-wel-cancel").onclick = function () { closeSheet(); };
+              $("#m-wel-save").onclick = function () {
+                var text = ta ? ta.value.trim() : "";
+                var req = text
+                  ? apiPost("admin/welcome/save", { group_id: g.group_id, text: text })
+                  : apiPost("admin/welcome/reset", { group_id: g.group_id });
+                req.then(function () {
+                  closeSheet();
+                  toast(text ? "已保存" : "已改回默认", "ok");
+                  openPage("admin");
+                }).catch(function (err) { toast(err.message, "err"); });
+              };
+            },
+          });
+        }).catch(function (err) { node.classList.remove("is-loading"); toast(err.message, "err"); });
+        return;
+
+      case "admin-default":
+        node.classList.add("is-loading");
+        apiGet("admin/overview").then(function (data) {
+          node.classList.remove("is-loading");
+          var w = data.welcome || {};
+          openSheet({
+            title: "默认欢迎语",
+            body:
+              '<div class="m-field"><div class="m-field-label">没单独配过的群都用这段</div>' +
+              '<textarea class="m-textarea" id="m-wel-def" style="min-height:160px" placeholder="留空 = 用内置那段"></textarea>' +
+              '<div class="m-field-hint">{nickname} 会替换成群昵称</div></div>',
+            foot:
+              '<button class="m-btn is-ghost" id="m-wel-dcancel" type="button">取消</button>' +
+              '<button class="m-btn is-primary" id="m-wel-dsave" type="button">保存</button>',
+            onOpen: function () {
+              var ta = document.getElementById("m-wel-def");
+              if (ta) ta.value = String(w.default_text || "");
+              $("#m-wel-dcancel").onclick = function () { closeSheet(); };
+              $("#m-wel-dsave").onclick = function () {
+                apiPost("settings/save", { changes: { "admin.welcome_text": ta ? ta.value : "" } })
+                  .then(function () { closeSheet(); toast("已保存", "ok"); openPage("admin"); })
+                  .catch(function (err) { toast(err.message, "err"); });
+              };
+            },
+          });
+        }).catch(function (err) { node.classList.remove("is-loading"); toast(err.message, "err"); });
+        return;
+
       case "proactive-now":
         ask("现在让她主动发一条？", { ok: "发" }).then(function (yes) {
           if (!yes) return;

@@ -37,7 +37,7 @@ from .humanize.delay import ReplyDelayer
 from .core.exc import exc_brief
 from .qqext.qzone_hint import MARKER as QZONE_HINT_MARKER, build_hint as build_qzone_hint
 
-PLUGIN_VERSION = "1.3.1"
+PLUGIN_VERSION = "1.4.1"
 PLUGIN_NAME = "从绫开始"
 
 # 钩子优先级（数值越小越晚执行）
@@ -68,6 +68,14 @@ class ConglingPlugin(Star):
         self.bus = EventBus(spawn_background=self.spawn_background)
         self.store = Store(paths.db_path(), persona_id=self.cfg.persona_id)
         self.probe = Probe(context, self.cfg)
+        # 跨插件对端（鱼的心）：情绪快照 + 工具 gate。
+        # 和 probe 分工：probe 管「启动期是谁的责任」，peer 管「运行期这一轮要不要拦」。
+        try:
+            from .core.peer import Peer
+
+            self.peer = Peer(self)
+        except Exception:
+            self.peer = None
         self.guard = OutputGuard(self.cfg, self.probe)
         self.rhythm = RhythmController(self.cfg, self.guard, self.probe,
                                        spawn_background=self.spawn_background)
@@ -97,6 +105,7 @@ class ConglingPlugin(Star):
         self.qqext: Any = None
         self.poke_inbox: Any = None
         self.night: Any = None
+        self.admin: Any = None
         self.page_api: Any = None
         self.commands: Any = None
 
@@ -143,6 +152,7 @@ class ConglingPlugin(Star):
         await self._safe_boot("night", self._boot_night)
         await self._safe_boot("capability", self._boot_capability)
         await self._safe_boot("qqext", self._boot_qqext)
+        await self._safe_boot("admin", self._boot_admin)
         await self._safe_boot("commands", self._boot_commands)
         await self._safe_boot("page_api", self._boot_page_api)
         await self._safe_boot("starmap", self._boot_starmap)
@@ -254,6 +264,17 @@ class ConglingPlugin(Star):
 
         self.qqext = QQExt(self)
         self.poke_inbox = PokeInbox(self)
+
+    async def _boot_admin(self) -> None:
+        """群管理：禁言 / 撤回 / 进群欢迎。
+
+        三个原先都是独立小插件，搬进来之后共用从绫的数据库，
+        进群欢迎才能做到「每个群单独设欢迎语」。
+        """
+        from .admin import Admin
+
+        self.admin = Admin(self)
+        logger.info("[congling] 群管就绪：禁言 / 撤回 / 进群欢迎 / 余额")
 
     async def _boot_commands(self) -> None:
         from .commands import Commands
@@ -831,6 +852,108 @@ class ConglingPlugin(Star):
             except Exception as exc:
                 logger.debug(f"[congling] 长夜收尾失败: {exc!r}")
 
+    # ================================================================ 群管理
+    # 这三个原先是独立插件（禁言 / 撤回 / 进群欢迎），现在原生自带。
+    # 命令名和 LLM 工具名都保持原样，习惯不用改。
+    @filter.command("禁言")
+    async def cmd_mute(self, event: AstrMessageEvent):
+        """禁言 @某人 秒数（不写默认 60 秒，上限 30 天）"""
+        if self.admin is None:
+            yield event.plain_result("群管模块没起来，看一眼日志")
+            return
+        yield event.plain_result(await self.admin.do_mute(event))
+
+    @filter.command("解禁")
+    async def cmd_unmute(self, event: AstrMessageEvent):
+        """解禁 @某人"""
+        if self.admin is None:
+            yield event.plain_result("群管模块没起来，看一眼日志")
+            return
+        yield event.plain_result(await self.admin.do_unmute(event))
+
+    @filter.command("撤回")
+    async def cmd_recall(self, event: AstrMessageEvent):
+        """撤回 [条数]：撤自己最近几条；引用一条消息再发就是撤那一条"""
+        if self.admin is None:
+            yield event.plain_result("群管模块没起来，看一眼日志")
+            return
+        yield event.plain_result(await self.admin.do_recall(event))
+
+    @filter.command("recall")
+    async def cmd_recall_en(self, event: AstrMessageEvent):
+        """英文别名，用法同 /撤回"""
+        if self.admin is None:
+            yield event.plain_result("群管模块没起来，看一眼日志")
+            return
+        yield event.plain_result(await self.admin.do_recall(event))
+
+    @filter.command("余额")
+    async def cmd_balance(self, event: AstrMessageEvent, scope: str = ""):
+        """查当前会话主模型的账户余额；/余额 all 看全部已启用的"""
+        if self.admin is None:
+            yield event.plain_result("群管模块没起来，看一眼日志")
+            return
+        # 和原插件一样的门禁：私聊或管理员
+        try:
+            allowed = event.is_private_chat() or event.is_admin()
+        except Exception:
+            allowed = False
+        if not allowed:
+            yield event.plain_result("这个要管理员")
+            return
+        yield event.plain_result(await self.admin.query_balance(event, scope))
+
+    @filter.llm_tool()
+    async def query_api_balance(self, event: AstrMessageEvent, scope: str = ""):
+        """
+        查询当前对话所用大模型账户的余额（还能用多少钱）。
+        用户问「余额」「还有多少钱」「额度剩多少」时调用。
+        Args:
+            scope(string): 留空查当前模型；填 all 则列出所有已启用的模型提供商
+        """
+        if self.admin is None:
+            return "群管模块没起来"
+        try:
+            return await self.admin.query_balance(event, scope)
+        except Exception as exc:
+            return f"查不了：{exc}"
+
+    @filter.llm_tool()
+    async def mute_group_member(self, event: AstrMessageEvent, user_id: str, seconds: int = 60):
+        """
+        在群里禁言指定成员，只有机器人为群管理时才能生效。
+        Args:
+            user_id(string): 要禁言的群成员 QQ 号，必须是纯数字
+            seconds(number): 禁言时长，单位秒，默认 60
+        """
+        if self.admin is None:
+            return "群管模块没起来"
+        try:
+            return await self.admin.mute.set_ban(event, str(user_id).strip(), int(seconds))
+        except Exception as exc:
+            return f"没禁上：{exc}"
+
+    @filter.llm_tool()
+    async def recall_my_messages(self, event: AstrMessageEvent, count: int = 1):
+        """
+        撤回机器人自己刚发出的消息。用户说「撤回」「刚才那句撤掉」时调用。
+        Args:
+            count(number): 要撤回的最近消息条数，默认 1，最多 10
+        """
+        if self.admin is None:
+            return "群管模块没起来"
+        try:
+            return await self.admin.do_recall(event, max(1, min(int(count), 10)))
+        except Exception as exc:
+            return f"没撤成：{exc}"
+
+    @filter.event_message_type(filter.EventMessageType.GROUP_MESSAGE)
+    async def on_group_increase(self, event: AstrMessageEvent):
+        """有人进群就欢迎。不是进群事件的话 welcome 内部会静默返回。"""
+        if self.admin is None:
+            return
+        await self.admin.on_group_event(event)
+
     # ================================================================ 指令
     @filter.command("绫")
     async def cmd_congling(self, event: AstrMessageEvent):
@@ -848,6 +971,47 @@ class ConglingPlugin(Star):
             reply = "这条指令我没处理好"
         if reply:
             yield event.plain_result(reply)
+
+    # ================================================================ 对外协议：鱼的心
+    # 鱼的心（astrbot_plugin_fish_heart）用 callable(getattr(plugin, name)) 探测这两个方法，
+    # 探测的是**插件实例**，所以必须挂在 ConglingPlugin 上，内部再委托给记忆服务。
+    # 铁律：任何失败都返回空串 / False，绝不抛——鱼那边是 2.5 秒超时包着的。
+    async def fish_heart_recall(self, umo: str, query: str, candidates: int = 8) -> str:
+        """给鱼的心召回长期记忆。返回纯文本多行，或空串。"""
+        try:
+            from .memory.fish_bridge import FishBridge
+
+            return await FishBridge(self).recall(umo, query, candidates)
+        except Exception as exc:
+            logger.debug(f"[congling] fish_heart_recall 失败: {exc!r}")
+            return ""
+
+    async def fish_heart_remember(self, umo: str, text: str, ts: float | None = None) -> bool:
+        """把鱼主动说出去的那句话写回记忆。成功 True，失败 False。"""
+        try:
+            from .memory.fish_bridge import FishBridge
+
+            return await FishBridge(self).remember(umo, text, ts)
+        except Exception as exc:
+            logger.debug(f"[congling] fish_heart_remember 失败: {exc!r}")
+            return False
+
+    async def congling_send_proactive(self, umo: str, text: str) -> bool:
+        """替鱼的心发送主动消息：经过本插件的守卫与分句，再归档。
+
+        鱼那边探测不到本方法时会退回它自己的 `_split_for_delivery`，
+        所以这里返回 False 必须是安全的——那代表"这次我不接，你自己发"。
+        """
+        try:
+            if self.proactive is None:
+                return False
+            if not self.cfg.bool("collab.accept_peer_send", True):
+                return False
+            res = await self.proactive.send_external(umo, text, source="fish")
+            return bool(res.get("ok"))
+        except Exception as exc:
+            logger.debug(f"[congling] 代发失败（鱼会退回自带分句）: {exc!r}")
+            return False
 
     # ================================================================ 状态
     def health(self) -> dict[str, Any]:

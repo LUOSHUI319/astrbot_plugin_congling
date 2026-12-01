@@ -266,6 +266,12 @@ class SubjectBook:
         *,
         status: str | None = "active",
         limit: int = 200,
+        cursor: int | None = None,
+        level: int | None = None,
+        kind: str = "",
+        session: str = "",
+        include_unread: bool = False,
+        order: str = "recall",
     ) -> list[dict[str, Any]]:
         """取某个主体名下的记忆。
 
@@ -275,23 +281,147 @@ class SubjectBook:
 
         以前是把 status 直接绑进 `status=?`，传空串就变成 `status=''`，
         一条也查不到 —— 「不过滤」和「查空」在结果上长得一样，很容易误判。
+
+        1.4.0 新增（全部有默认值，老调用不受影响）：
+          cursor          按 id 倒序游标。大表用 offset 会越翻越慢，所以用 id。
+                          传 None（默认）表示不分页，走注入用的 recall 排序；
+                          传 0 表示从面板第一页开始翻，此时一律按 id 排。
+          level / kind    记忆等级、类型筛选，面板上要按这两样分。
+          session         只看某个会话（群号或私聊 key）。
+          include_unread  默认 False，保持长夜补读语义：没补读的不给正文。
+          order           "recall" = 按「该被想起来」排序（注入用，默认，行为同 1.3.x）
+                          "time"   = 按时间倒序（面板浏览用，recall 那个排序看着乱）
+
+        注意这里**天然跨会话**：SQL 里没有 session 过滤，
+        所以一个人在所有群、私聊里的话都能一次取到。这是特性不是漏洞——
+        但只给展示用，注入路径另有跨会话档位和脱敏，别混。
         """
-        where = ["persona_id=?", "(unread IS NULL OR unread=0)"]
+        where = ["persona_id=?"]
         args: list[Any] = [self.config.persona_id]
+        if not include_unread:
+            where.append("(unread IS NULL OR unread=0)")
+        # status 支持四写法：
+        #   "active"（默认）/ "archived" / "forgotten"  → 只取这一个状态
+        #   "with_archived"                             → active + archived
+        #   "all" 或 "" 或 None                         → 不过滤，连遗忘的也算
+        #   "active,archived"                           → 逗号分隔，取这几档
         if status:
-            where.append("status=?")
-            args.append(str(status))
+            st = str(status).strip()
+            low = st.lower()
+            if low in ("all", "*", ""):
+                pass
+            elif low == "with_archived":
+                where.append("status IN ('active','archived')")
+            elif "," in st:
+                parts = [p.strip() for p in st.split(",") if p.strip()]
+                if parts:
+                    where.append("status IN (" + ",".join("?" * len(parts)) + ")")
+                    args.extend(parts)
+            else:
+                where.append("status=?")
+                args.append(st)
         where.append(
             "(subject_id=? OR id IN (SELECT atom_id FROM mem_atom_tag WHERE subject_key=?))"
         )
         args.extend([str(subject_key), str(subject_key)])
-        args.append(max(1, min(1000, limit)))
+        # cursor 传 None（默认）= 不分页，保持注入用的 recall 语义；
+        # 传 0 = 面板翻第一页。这两种必须分开：都当 0 处理的话，第一页按分数排、
+        # 第二页按 id 截断，两个排序键对不上，中间那些记录谁也取不到。
+        paging = cursor is not None
+        if paging:
+            # 游标记的是 id，所以翻页路径一律按 id 排：
+            # 排序键和游标键不是同一个东西，就会静默跳过
+            # 「id 大于游标、但分数排在后面」的记录——看起来翻完了，实际少一半。
+            order = "time"
+            cur = int(cursor or 0)
+            if cur > 0:
+                where.append("id<?")
+                args.append(cur)
+        if level is not None:
+            where.append("mem_level=?")
+            args.append(int(level))
+        if kind:
+            where.append("kind=?")
+            args.append(str(kind))
+        if session:
+            where.append("session_id=?")
+            args.append(str(session))
+        # 翻页路径已经强制 order="time"，这里不用再改一次；
+        # 保留这道判断是为了兼容直接传 order="time" 的老调用。
+        if str(order or "").lower() == "recent_weighted":
+            # 画像专用：在「该被想起来」的基础上再给新记忆加权。
+            # 注入路径不用这个——那里要的是稳定排序，不能让同一条记忆
+            # 因为过了几个小时就换位置。
+            # 7 天为半衰尺度：一周内的最多 x1.5，一个月前的基本回到 x1.0。
+            order_by = (
+                "(COALESCE(decay,1.0) * (1.0 + COALESCE(mem_level,3) * 0.2)"
+                " * (1.0 + 0.5 * EXP(-MAX(0, strftime('%s','now') - COALESCE(created_at,0))"
+                " / 604800.0))) DESC, id DESC"
+            )
+        elif str(order or "").lower() == "time":
+            # 分页游标是 id，排序就必须也按 id，否则「按时间排 + 按 id 截断」
+            # 会在翻页时漏掉记录：某条的 created_at 比上一页最后一条新、
+            # 但 id 比它小，就永远不会被取到。
+            # id 是自增的，跟写入时间基本同步，按它排页面读起来一样是新的在上。
+            order_by = "id DESC"
+        else:
+            order_by = "(COALESCE(decay,1.0) * (1.0 + COALESCE(mem_level,3) * 0.2)) DESC, id DESC"
+        args.append(max(1, min(5000, limit)))
         rows = await self.store.fetch_all(
             "SELECT * FROM mem_atom WHERE " + " AND ".join(where) +
-            " ORDER BY (COALESCE(decay,1.0) * (1.0 + COALESCE(mem_level,3) * 0.2)) DESC, id DESC LIMIT ?",
+            f" ORDER BY {order_by} LIMIT ?",
             tuple(args),
         )
         return rows
+
+    async def sessions_of(
+        self, subject_key: str, status: str = "active", limit: int = 2000
+    ) -> list[dict[str, Any]]:
+        """这个人分布在哪些会话里，各自多少条。给「按会话」视图用。
+
+        一次 GROUP BY 出全部，比前端逐条数强。
+
+        status 的口径必须跟 atoms_of 一致——那边只给 active，这边却数上归档和遗忘，
+        顶上就会写「2097 条」而实际只翻出 1026 条，看着像丢数据。
+        未补读的也要一起排除：atoms_of 默认 include_unread=False，正文都不给，
+        统计里却算一条，同样对不上号。
+        """
+        cond, cargs = self._status_cond(status)
+        cond += " AND (unread IS NULL OR unread=0)"
+        try:
+            rows = await self.store.fetch_all(
+                "SELECT COALESCE(session_id,'') AS session_id, "
+                "       COALESCE(session_kind,'') AS session_kind, "
+                "       COALESCE(session_label,'') AS session_label, "
+                "       COUNT(*) AS c, MAX(created_at) AS last_at "
+                "FROM mem_atom WHERE persona_id=? " + cond +
+                " AND (subject_id=? OR id IN "
+                "  (SELECT atom_id FROM mem_atom_tag WHERE subject_key=?)) "
+                "GROUP BY session_id, session_kind, session_label "
+                "ORDER BY last_at DESC LIMIT ?",
+                (self.config.persona_id, *cargs, str(subject_key), str(subject_key),
+                 max(1, min(500, limit))),
+            )
+        except Exception as exc:
+            logger.debug(f"[congling] 统计会话分布失败: {exc!r}")
+            return []
+        return rows
+
+    @staticmethod
+    def _status_cond(status: str) -> tuple[str, tuple[Any, ...]]:
+        """把 status 说法翻成 SQL 片段。跟 atoms_of 里那段保持同一套口径。"""
+        st = str(status or "").strip()
+        low = st.lower()
+        if low in ("all", "*", ""):
+            return "", ()
+        if low == "with_archived":
+            return "AND status IN ('active','archived')", ()
+        if "," in st:
+            parts = [p.strip() for p in st.split(",") if p.strip()]
+            if parts:
+                return "AND status IN (" + ",".join("?" * len(parts)) + ")", tuple(parts)
+            return "", ()
+        return "AND status=?", (st,)
 
     # ------------------------------------------------------------ 列表
     async def list(self, keyword: str = "", limit: int = 100) -> list[dict[str, Any]]:
@@ -569,18 +699,34 @@ class SubjectBook:
             )
 
         p_src = await self.store.fetch_one(
-            "SELECT source_atom_ids FROM mem_profile WHERE persona_id=? AND subject_key=?", (persona_id, src)
+            "SELECT source_atom_ids, custom_fields FROM mem_profile WHERE persona_id=? AND subject_key=?",
+            (persona_id, src),
         )
         p_dst = await self.store.fetch_one(
-            "SELECT source_atom_ids FROM mem_profile WHERE persona_id=? AND subject_key=?", (persona_id, dst)
+            "SELECT source_atom_ids, custom_fields FROM mem_profile WHERE persona_id=? AND subject_key=?",
+            (persona_id, dst),
         )
         if p_src and p_dst:
             left = self._loads(p_src.get("source_atom_ids"), [])
             right = self._loads(p_dst.get("source_atom_ids"), [])
             merged_ids = sorted({int(x) for x in list(left) + list(right) if str(x).isdigit()})
+            # 自定义板块：目标非空的优先，源只补空位。
+            # 反过来的话，合并一次就把人手写的内容盖成另一份模型的输出。
+            cf_dst = self._loads(p_dst.get("custom_fields"), {})
+            cf_src = self._loads(p_src.get("custom_fields"), {})
+            if not isinstance(cf_dst, dict):
+                cf_dst = {}
+            if not isinstance(cf_src, dict):
+                cf_src = {}
+            merged_cf = dict(cf_dst)
+            for ck, cv in cf_src.items():
+                if not str(merged_cf.get(ck) or "").strip():
+                    merged_cf[ck] = cv
             await self.store.execute(
-                "UPDATE mem_profile SET source_atom_ids=?, updated_at=? WHERE persona_id=? AND subject_key=?",
-                (json.dumps(merged_ids), now, persona_id, dst),
+                "UPDATE mem_profile SET source_atom_ids=?, custom_fields=?, updated_at=? "
+                "WHERE persona_id=? AND subject_key=?",
+                (json.dumps(merged_ids), json.dumps(merged_cf, ensure_ascii=False), now,
+                 persona_id, dst),
             )
             await self.store.execute(
                 "DELETE FROM mem_profile WHERE persona_id=? AND subject_key=?", (persona_id, src)
@@ -589,6 +735,33 @@ class SubjectBook:
             await self.store.execute(
                 "UPDATE mem_profile SET subject_key=? WHERE persona_id=? AND subject_key=?",
                 (dst, persona_id, src),
+            )
+
+        # 1.4.0：人物关系跟着走。
+        # 不迁的话，合并两个人之后「恋人」这个身份凭空消失——
+        # 而且面板上什么都不会报，等发现时早就想不起是谁了。
+        r_src = await self.store.fetch_one(
+            "SELECT * FROM mem_relation WHERE persona_id=? AND user_id=?", (persona_id, src)
+        )
+        r_dst = await self.store.fetch_one(
+            "SELECT * FROM mem_relation WHERE persona_id=? AND user_id=?", (persona_id, dst)
+        )
+        if r_src and r_dst:
+            # 两边都写着关系：保留目标那条（他手写的），冲突交给 UI 提示，不静默改写
+            note = (
+                f"关系冲突：源「{r_src.get('primary_type') or '无'}」"
+                f" vs 目标「{r_dst.get('primary_type') or '无'}」，已保留目标"
+            )
+            logger.info(f"[congling] {note}")
+            if isinstance(src_row, dict):
+                src_row["relation_conflict"] = note
+            await self.store.execute(
+                "DELETE FROM mem_relation WHERE persona_id=? AND user_id=?", (persona_id, src)
+            )
+        elif r_src:
+            await self.store.execute(
+                "UPDATE mem_relation SET user_id=?, updated_at=? WHERE persona_id=? AND user_id=?",
+                (dst, now, persona_id, src),
             )
 
         await self.store.execute(

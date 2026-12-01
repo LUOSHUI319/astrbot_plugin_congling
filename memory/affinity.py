@@ -58,12 +58,57 @@ class Affinity:
         except Exception:
             return 3
 
-    def names(self) -> list[str]:
+    def names(self, rel_type: str = "") -> list[str]:
+        """六个阶段名。
+
+        rel_type 非空时先看有没有为这种关系单独配过一套
+        （恋人用「陌生/心动/暧昧/恋人/热恋/命定」），没有就回落全局那套。
+
+        **只改显示，不改任何数值**：score、stage、thresholds、floor 全都照旧。
+        改显示名如果连带改算法，等于偷偷给人加分，事后极难排查。
+        """
+        if rel_type:
+            override = self._override_names(rel_type)
+            if override:
+                return override
         raw = self.config.list("memory.affinity.stage_names", DEFAULT_NAMES)
         names = [str(x).strip() for x in raw if str(x).strip()]
         while len(names) < 6:
             names.append(DEFAULT_NAMES[len(names)])
         return names[:6]
+
+    def _override_names(self, rel_type: str) -> list[str]:
+        """读 `stage_names_overrides`：一行一个 `关系key|六个阶段名`。"""
+        key = str(rel_type or "").strip()
+        if not key:
+            return []
+        try:
+            raw = self.config.list("memory.affinity.stage_names_overrides", [])
+        except Exception:
+            return []
+        for item in raw:
+            parts = [str(x).strip() for x in str(item).split("|")]
+            if len(parts) < 2 or parts[0] != key:
+                continue
+            names = [p for p in parts[1:] if p]
+            if len(names) == 6:
+                return names
+        return []
+
+    async def rel_type_of(self, subject_key: str) -> str:
+        """这个人被手动标成什么关系，没标返回空串。"""
+        relations = getattr(getattr(self.plugin, "memory", None), "relations", None)
+        if relations is None:
+            return ""
+        try:
+            rel = await relations.get(subject_key)
+        except Exception:
+            return ""
+        return str(rel.get("primary_type") or "") if rel.get("exists") else ""
+
+    async def stage_name_for(self, subject_key: str, stage: int) -> str:
+        """按人取阶段名：恋人显示「命定」，其他人显示「交心」。"""
+        return self.stage_name(stage, await self.rel_type_of(subject_key))
 
     def thresholds(self) -> list[float]:
         raw = self.config.list("memory.affinity.stage_thresholds", DEFAULT_THRESHOLDS)
@@ -93,8 +138,8 @@ class Affinity:
         th = self.thresholds()
         return float(th[max(0, min(5, stage))])
 
-    def stage_name(self, stage: int) -> str:
-        return self.names()[max(0, min(5, stage))]
+    def stage_name(self, stage: int, rel_type: str = "") -> str:
+        return self.names(rel_type)[max(0, min(5, stage))]
 
     # ------------------------------------------------------------ 读写
     async def get(self, subject_key: str) -> dict[str, Any]:
@@ -109,11 +154,15 @@ class Affinity:
             row = {}
         score = float(row.get("score") or 0.0)
         stage = self.stage_of(score)
+        # 这个人有没有被手动标关系：有就用那个关系的阶段名（恋人 → 命定）
+        rel_type = await self.rel_type_of(key)
         return {
             "subject_key": key,
             "score": round(score, 1),
             "stage": stage,
-            "stage_name": self.stage_name(stage),
+            "stage_name": self.stage_name(stage, rel_type),
+            "stage_names": self.names(rel_type),
+            "rel_type": rel_type,
             "floor": float(row.get("floor") or 0.0),
             "delta_today": float(row.get("delta_today") or 0.0),
             "last_talk_at": int(row.get("last_talk_at") or 0),
@@ -187,7 +236,52 @@ class Affinity:
             )
         except Exception as exc:
             logger.warning(f"[congling] 好感度写入失败: {exc_brief(exc)}")
+        # 好感够了就自动认成朋友（只在「还没标过关系」时动手）
+        await self._maybe_auto_friend(key, score)
         return await self.get(key)
+
+    async def _maybe_auto_friend(self, key: str, score: float) -> None:
+        """好感度到线就自动记一条「朋友」；掉下去就自动撤掉。
+
+        四条约束：
+        1. 只碰 `source="auto"` 的。手标过的一律不动——
+           你把某人标成对手，好感再高也不该被脚本改成朋友。
+        2. 这是一条**双向**规则：涨上去加，掉下来撤。只加不撤会留一堆
+           「200 分的朋友」挂在面板上，看起来像人手写的，其实早就不成立了。
+        3. 阈值可配（`memory.relation.auto_friend_score`），设 0 就是关掉。
+        4. 出任何问题都只记日志，绝不能让好感度结算因此失败。
+        """
+        relations = getattr(getattr(self.plugin, "memory", None), "relations", None)
+        if relations is None:
+            return
+        try:
+            if not relations.enabled():
+                return
+            threshold = relations.auto_friend_score()
+            if threshold <= 0:
+                return
+            rel = await relations.get(key)
+            exists = bool(rel.get("exists"))
+            source = str(rel.get("source") or "")
+            above = score >= threshold
+
+            if exists and source == "auto":
+                # 自己加的，自己负责收：掉线就撤
+                if not above:
+                    await relations.delete(key)
+                    logger.info(
+                        f"[congling] {key} 好感掉到 {score:.0f}（线 {threshold:.0f}），"
+                        f"撤掉之前自动记的关系"
+                    )
+                return
+            if exists:
+                # 手标的（或导入的），永远不碰
+                return
+            if above:
+                await relations.upsert(key, primary_type="friend", source="auto")
+                logger.info(f"[congling] {key} 好感 {score:.0f} 越过 {threshold:.0f}，自动记为朋友")
+        except Exception as exc:
+            logger.debug(f"[congling] 自动记关系失败: {exc_brief(exc)}")
 
     def _frozen(self) -> bool:
         try:
@@ -238,6 +332,8 @@ class Affinity:
             result["after"] = round(target, 1)
         except Exception:
             pass
+        # 面板手动调到线以上也一样认朋友，不然「自动」只认聊天加分，太挑食
+        await self._maybe_auto_friend(key, target)
         return result
 
     async def reset_today(self) -> None:
@@ -400,25 +496,44 @@ class Affinity:
     async def leaderboard(self, limit: int = 10) -> list[dict[str, Any]]:
         from .subject import confirmed_subject_sql
 
+        # 顺手把关系带出来：榜单上标一下「恋人 / 朋友」，点一下能跳到那个人
         rows = await self.store.fetch_all(
-            "SELECT a.subject_key, a.score, a.stage FROM affinity a "
+            "SELECT a.subject_key, a.score, a.stage, "
+            "       r.primary_type AS rel_type, r.custom_label AS rel_custom, "
+            "       r.source AS rel_source "
+            "FROM affinity a "
             "JOIN mem_subject s ON s.persona_id=a.persona_id AND s.user_id=a.subject_key "
+            "LEFT JOIN mem_relation r ON r.persona_id=a.persona_id AND r.user_id=a.subject_key "
             "WHERE a.persona_id=? AND " + confirmed_subject_sql() + " "
             "ORDER BY a.score DESC LIMIT ?",
             (self.config.persona_id, max(1, min(50, limit))),
         )
+        relations = getattr(getattr(self.plugin, "memory", None), "relations", None)
         out: list[dict[str, Any]] = []
         for row in rows:
             key = str(row.get("subject_key") or "")
             score = float(row.get("score") or 0.0)
             stage = self.stage_of(score)
+            rel_type = str(row.get("rel_type") or "")
+            rel_label = ""
+            if rel_type and relations is not None:
+                try:
+                    rel_label = relations.label_of({
+                        "primary_type": rel_type,
+                        "custom_label": str(row.get("rel_custom") or ""),
+                    })
+                except Exception:
+                    rel_label = ""
             out.append(
                 {
                     "subject_key": key,
                     "score": round(score, 1),
                     "stage": stage,
-                    "stage_name": self.stage_name(stage),
+                    "stage_name": await self.stage_name_for(key, stage),
                     "name": await self._display_name(key),
+                    "rel_type": rel_type,
+                    "rel_label": rel_label,
+                    "rel_source": str(row.get("rel_source") or ""),
                 }
             )
         return out
@@ -443,7 +558,8 @@ class Affinity:
         stage = int(data.get("stage") or 0)
         if stage <= 0 and float(data.get("score") or 0) < 5:
             return ""
-        name = self.stage_name(stage)
+        # get() 已经按这个人的关系算好了阶段名（恋人 → 命定），直接用，别再算一遍
+        name = str(data.get("stage_name") or self.stage_name(stage))
         hints = {
             0: "还不太熟，说话客气一点",
             1: "见过几面了，可以熟络些",

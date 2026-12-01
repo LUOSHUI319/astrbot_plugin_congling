@@ -14,7 +14,13 @@ def _text(value: Any) -> str:
 
 def platform_key(platform: Any) -> str:
     value = _text(platform).lower()
-    return {"aiocqhttp": "qq", "onebot": "qq", "onebot_v11": "qq"}.get(value, value)
+    # webchat = 内置对话页，跟 QQ 是同一个人，记忆不该分家。
+    return {
+        "aiocqhttp": "qq",
+        "onebot": "qq",
+        "onebot_v11": "qq",
+        "webchat": "qq",
+    }.get(value, value)
 
 
 def _part(value: Any) -> str:

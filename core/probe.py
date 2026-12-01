@@ -27,6 +27,10 @@ KNOWN_PLUGINS: dict[str, tuple[str, ...]] = {
     "astrbot_plugin_qzone_ultra": ("qzone",),
     "astrbot_plugin_mmx_cli_tool": ("mmx",),
     "astrbot_plugin_tts": ("tts",),
+    # 鱼的心：只标 emotion，**绝不能**标 humanize。
+    # 它一旦让 should_yield("humanize") 为真，persona.inject() 会整体 return，
+    # 人格规则/关系行/场景行/工具挂载会一起消失——那个钩子是一把抓的。
+    "astrbot_plugin_fish_heart": ("emotion",),
 }
 
 # 能力 → 让位配置项
@@ -34,6 +38,8 @@ YIELD_FLAGS = {
     "humanize": "compat.yield_humanize",
     "memory": "compat.yield_memory",
     "rhythm": "compat.yield_rhythm",
+    # 情绪层：只让出「时段状态」这一句，别的都不动
+    "emotion": "compat.yield_emotion",
 }
 
 
@@ -133,6 +139,7 @@ class Probe:
                 "humanize": self.should_yield("humanize"),
                 "memory": self.should_yield("memory"),
                 "rhythm": self.should_yield("rhythm"),
+                "emotion": self.should_yield("emotion"),
             },
             "guard_external": {
                 "newline": self.guard_owned_externally("guard_newline"),

@@ -15,19 +15,24 @@ from typing import Any
 
 from astrbot.api import logger
 
-CONFIG_VERSION = "0.5.0"
+CONFIG_VERSION = "1.4.0"
 
 # 旧默认 → 新默认。只有当前值仍等于旧默认时才升级。
 UPGRADES: dict[str, tuple[Any, Any]] = {
     "qq_extra.qzone_allow_write": (False, True),
     "qq_extra.qzone_auto_post": (False, True),
     "qq_extra.signature_auto_update": (False, True),
+    # 1.4.0：每日反思以前默认关着，因为产出没人看（作者原话「等面板接上再默认打开」）。
+    # 人物页现在有「心里的判断」板块消费它了，所以打开。
+    # 你要是本来就手动关着，这里不会替你打开——下面的规矩只升级「还停在旧默认值」的项。
+    "memory.reflect_enabled": (False, True),
 }
 
 MESSAGES = {
     "qq_extra.qzone_allow_write": "说说写入权限已默认打开",
     "qq_extra.qzone_auto_post": "每日自动说说已默认打开（1~3 条）",
     "qq_extra.signature_auto_update": "签名跟随心情已默认打开",
+    "memory.reflect_enabled": "每日反思已打开（人物页能看到「心里的判断」了）",
 }
 
 

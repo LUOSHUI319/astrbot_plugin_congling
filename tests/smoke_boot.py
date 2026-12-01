@@ -12,7 +12,8 @@ from pathlib import Path
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 PLUGINS_DIR = PLUGIN_ROOT.parent
-for path in (str(PLUGIN_ROOT), str(PLUGINS_DIR)):
+TESTS_DIR = Path(__file__).resolve().parent
+for path in (str(PLUGIN_ROOT), str(PLUGINS_DIR), str(TESTS_DIR)):
     if path not in sys.path:
         sys.path.insert(0, path)
 
@@ -53,6 +54,12 @@ class FakeContext:
 
 
 async def main() -> int:
+    # 先切数据目录，再构造插件：不然 initialize() 建库会落在插件目录的 data/ 下
+    from _env import isolate_data_dir
+
+    data_root = isolate_data_dir()
+    print(f"=== 数据目录（临时） ===\n{data_root}")
+
     from astrbot_plugin_congling.main import ConglingPlugin
 
     context = FakeContext()

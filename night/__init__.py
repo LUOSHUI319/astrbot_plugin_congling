@@ -52,8 +52,6 @@ class NightModule:
         self.breaker = QuietBreaker(plugin)
         self._waking_started: dict[str, int] = {}
         self.pending_sleep: dict[str, Any] | None = None
-        # 爬楼语念过哪些会话（crawl_announce=once 时用）
-        self._announced: set[str] = set()
         self.morning_dream: Any = None
         self._dream_event_id = ""
 
@@ -182,10 +180,21 @@ class NightModule:
         也别让陌生人一句话把 bot 关掉。
         """
         try:
+            # `admin_ids` 是**方法**不是属性。直接 getattr 拿到的是 bound method，
+            # 丢进 trigger_allowed 里 `for item in admins` 就是
+            # TypeError: 'method' object is not iterable —— 表现成「收线永远失败」，
+            # 也就是用户说了晚安她照旧接话。这里兼容两种形态：可调用就先调出来。
+            admins = getattr(self.plugin, "admin_ids", ())
+            if callable(admins):
+                try:
+                    admins = admins()
+                except Exception as exc:
+                    logger.debug(f"[congling] 读取管理员名单失败: {exc!r}")
+                    admins = ()
             return trigger_allowed(
                 getattr(msg, "sender_id", ""),
                 self.config,
-                admins=getattr(self.plugin, "admin_ids", ()) or (),
+                admins=admins or (),
                 session_id=getattr(msg, "session_id", ""),
             )
         except Exception as exc:
@@ -265,10 +274,13 @@ class NightModule:
             return 0
 
     async def take_crawl_line(self, session_id: str) -> str:
-        """醒来后的第一句：先念一句爬楼语，然后把这个会话的未读清掉。
+        """醒来后把未读真正翻一遍：清未读、标已读、登记爬楼完成。
 
-        必须在**发送前**调用（main.express_hook），否则生成的句子没人发。
-        返回空串表示这次不用爬。
+        必须在**发送前**调用（main.express_hook）。
+
+        这里以前会先念一句「我去翻翻」再做事，2026-11 按需求把自动播报去掉了
+        —— 半夜被叫醒先来一句真的很人机。现在只做事、不说话，恒返回空串。
+        面板里的手动爬楼（crawl）不受影响，仍然会回一句话。
         """
         try:
             if not await self.need_crawl(session_id):
@@ -276,20 +288,6 @@ class NightModule:
         except Exception as exc:
             logger.warning(f"[congling] 爬楼判定失败: {exc_brief(exc)}")
             return ""
-        # 静默档：off 只清未读不说话；once 每个会话只念一次；always 每次都念。
-        # 半夜被叫醒先来一句"我去翻翻"其实很人机，off 就是给这种情况留的。
-        mode = str(self.config.str("night.crawl_announce", "once") or "once").strip().lower()
-        announce = mode != "off"
-        if mode == "once" and session_id in self._announced:
-            announce = False
-        line = ""
-        if announce:
-            try:
-                line = await self.crawler.crawl_line()
-            except Exception as exc:
-                logger.warning(f"[congling] 爬楼语生成失败: {exc_brief(exc)}")
-                line = ""
-        self._announced.add(session_id)
         try:
             removed = await self.crawler.mark_read(session_id)
             await self.crawler.mark_crawled(session_id)
@@ -298,7 +296,7 @@ class NightModule:
                 logger.info(f"[congling] 爬楼完成：撤销 {removed} 条未读（{session_id}）")
         except Exception as exc:
             logger.warning(f"[congling] 爬楼收尾失败: {exc_brief(exc)}")
-        return line
+        return ""
 
     async def crawl(self, session_id: str) -> str:
         """执行爬楼，返回要说的话（面板/指令用；回复链路走 take_crawl_line）。"""

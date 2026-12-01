@@ -19,10 +19,13 @@ from astrbot.api.web import request
 from ..core import paths
 from ..core.memory_guard import memory_work
 from .diary import DiaryMixin
+from .collab import CollabMixin
+from .admin import AdminMixin
 from .memory_m3 import MemoryM3Mixin
 from .memory_v2 import MemoryV2Mixin
 from .memory_reset import MemoryResetMixin
 from .proactive import ProactiveMixin
+from .relation import RelationMixin
 
 PAGE_API_PREFIX = "/astrbot_plugin_congling/page"
 """必须与 metadata.yaml 的 name 完全一致。
@@ -90,6 +93,8 @@ GROUP_TITLES = {
     "capability": "实用工具",
     "qq_extra": "QQ 扩展",
     "compat": "兼容共存",
+    "collab": "跨插件协作",
+    "proactive": "主动找人",
     "debug": "调试",
     "night": "长夜如梦",
     "close": "收线静默",
@@ -228,7 +233,8 @@ def _schema_groups(config: Any) -> list[dict[str, Any]]:
     return groups
 
 
-class PageApi(MemoryResetMixin, ProactiveMixin, DiaryMixin, MemoryM3Mixin, MemoryV2Mixin):
+class PageApi(MemoryResetMixin, ProactiveMixin, DiaryMixin, MemoryM3Mixin, MemoryV2Mixin,
+              RelationMixin, CollabMixin, AdminMixin):
     def __init__(self, plugin: Any) -> None:
         self.plugin = plugin
         self.cfg = plugin.cfg
@@ -237,8 +243,13 @@ class PageApi(MemoryResetMixin, ProactiveMixin, DiaryMixin, MemoryM3Mixin, Memor
 
     def _timed(self, path: str, handler):
         """给每个接口套一层计时，结果落库（前端看不到日志时也能查）。"""
+        import functools
         import time as _t
 
+        # functools.wraps 不是为了好看：没有它，注册出去的 handler 名字一律是
+        # "wrapped"，`tests/smoke_page_api.py` 靠 handler.__name__ 判断
+        # 「这个接口依赖 Web 上下文、脚本里跳过」就全失效了，44 条路由全被当成失败。
+        @functools.wraps(handler)
         async def wrapped(*args, **kwargs):
             started = _t.perf_counter()
             try:
@@ -368,11 +379,27 @@ class PageApi(MemoryResetMixin, ProactiveMixin, DiaryMixin, MemoryM3Mixin, Memor
             ("/memory/profile/delete", self.memory_profile_delete, ["POST"]),
             ("/memory/profile/unblock", self.memory_profile_unblock, ["POST"]),
             ("/memory/profile/config", self.profile_save_config, ["POST"]),
+            # ---- 1.4.0 画像补全 / 按人物分 / 每日反思
+            ("/memory/profile/missing", self.memory_profile_missing, ["GET"]),
+            ("/memory/profile/build_missing", self.memory_profile_build_missing, ["POST"]),
+            ("/memory/profiles/recent", self.memory_profiles_recent, ["GET"]),
+            ("/memory/profile/sections", self.memory_profile_sections, ["GET"]),
+            ("/memory/profile/sections/save", self.memory_profile_sections_save, ["POST"]),
+            ("/memory/person_atoms", self.memory_person_atoms, ["GET"]),
+            ("/memory/reflect", self.memory_reflect, ["GET"]),
             ("/affinity", self.affinity_get, ["GET"]),
             ("/affinity/save", self.affinity_save, ["POST"]),
             ("/affinity/config", self.affinity_save_config, ["POST"]),
             ("/affinity/settle", self.affinity_settle, ["POST"]),
             ("/affinity/remove", self.affinity_remove, ["POST"]),
+            # ---- 1.4.0 人物关系
+            ("/relation/list", self.relation_list, ["GET"]),
+            ("/relation/suggest", self.relation_suggest, ["GET"]),
+            ("/relation/save", self.relation_save, ["POST"]),
+            ("/relation/delete", self.relation_delete, ["POST"]),
+            ("/relation/pin", self.relation_pin, ["POST"]),
+            ("/relation/types", self.relation_types, ["GET"]),
+            ("/relation/types/save", self.relation_types_save, ["POST"]),
             # ---- 0.5.0 头像
             ("/avatar", self.avatar_state, ["GET"]),
             ("/star-map/state", self.starmap_state, ["GET"]),
@@ -381,6 +408,18 @@ class PageApi(MemoryResetMixin, ProactiveMixin, DiaryMixin, MemoryM3Mixin, Memor
             ("/timing", self.timing, ["GET"]),
             ("/avatar/set", self.avatar_set, ["POST"]),
             ("/avatar/pool", self.avatar_pool_save, ["POST"]),
+            # ---- 1.5.0 跨插件协作
+            ("/collab/state", self.collab_state, ["GET"]),
+            ("/collab/probe", self.collab_probe, ["POST"]),
+            ("/collab/authority", self.collab_authority, ["POST"]),
+            ("/collab/preset", self.collab_preset, ["POST"]),
+            ("/collab/snapshots", self.collab_snapshots, ["GET"]),
+            ("/collab/restore", self.collab_restore, ["POST"]),
+            # ---- 群管（禁言 / 撤回 / 进群欢迎）
+            ("/admin/overview", self.admin_overview, ["GET"]),
+            ("/admin/welcome/save", self.admin_save_welcome, ["POST"]),
+            ("/admin/welcome/reset", self.admin_reset_welcome, ["POST"]),
+            ("/admin/welcome/preview", self.admin_preview_welcome, ["POST"]),
         ]
         for path, handler, methods in routes:
             try:

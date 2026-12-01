@@ -16,7 +16,7 @@ DEFAULTS: dict[str, dict[str, Any]] = {
         "enabled": True,
         "enable_private": True,
         "enable_group": True,
-        "platforms": ["aiocqhttp"],
+        "platforms": ["aiocqhttp", "webchat"],
         "extra_admins": [],
         "include_group_role": False,
     },
@@ -83,6 +83,7 @@ DEFAULTS: dict[str, dict[str, Any]] = {
         "keep_context_turns": 4,
         "inject_top_k": 5,
         "inject_budget_ratio": 0.25,
+        "profile_inject_in_group": False,
         "cross_session_recall": True,
         # 跨会话补齐的受众范围（普通用户）：off / same_user / whitelist / all
         "cross_session_scope": "same_user",
@@ -181,6 +182,23 @@ DEFAULTS: dict[str, dict[str, Any]] = {
         "yield_humanize": True,
         "yield_memory": True,
         "yield_rhythm": True,
+        "yield_emotion": True,
+    },
+    "collab": {
+        "enabled": True,
+        "accept_peer_send": True,
+        "emotion_gate": False,
+        "authority_proactive": "fish",
+        "authority_sleep": "fish",
+        "authority_state_line": "fish",
+        "authority_memory": "congling",
+        "authority_expression": "congling",
+        "authority_tools": "congling",
+    },
+    "admin": {
+        "welcome_enabled": True,
+        "welcome_image": True,
+        "welcome_text": "",
     },
     "night": {
         "enabled": False,
@@ -402,5 +420,5 @@ class Config:
         return self.str("persona.name", "AstrBot 当前人格") or "AstrBot 当前人格"
 
     def platforms(self) -> list[str]:
-        items = [str(item).lower() for item in self.list("basic.platforms", ["aiocqhttp"])]
+        items = [str(item).lower() for item in self.list("basic.platforms", ["aiocqhttp", "webchat"])]
         return items or ["aiocqhttp"]

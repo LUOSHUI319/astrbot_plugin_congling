@@ -1,4 +1,4 @@
-:root {
+﻿:root {
   /* v6 · 夜航（默认主题）：墨绿底、米金点缀 */
   --bg: #070d0a;
   --bg-2: #0b1410;
@@ -3442,3 +3442,239 @@ html[data-theme="dark"] .lv-4 { background: #2f2820; }
 @media (prefers-reduced-motion: reduce) {
   .sk-spin { animation-duration: 2.4s; }
 }
+
+/* ---------------------------------------------- 1.4.0 人物页 */
+.rel-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
+.rel-card { display: flex; flex-direction: column; gap: 6px; text-align: left; padding: 12px 14px;
+  border: 1px solid rgba(128,128,128,.28); border-radius: 12px; background: transparent;
+  color: inherit; font: inherit; cursor: pointer; transition: border-color .15s, transform .15s; }
+.rel-card:hover { border-color: rgba(128,128,128,.6); transform: translateY(-1px); }
+.rel-card[data-pin="1"] { border-color: #5f9e83; }
+.rel-top { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
+.rel-name { font-weight: 600; font-size: 15px; }
+.rel-line { display: block; height: 4px; border-radius: 2px; background: rgba(128,128,128,.18); overflow: hidden; }
+.rel-bar { display: block; height: 100%; border-radius: 2px; background: #5f9e83; }
+.rel-meta { font-size: 12px; opacity: .68; line-height: 1.5; }
+.rel-hits { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.rel-hit { display: flex; justify-content: space-between; align-items: center; gap: 10px;
+  padding: 9px 12px; border: 1px solid rgba(128,128,128,.22); border-radius: 10px;
+  background: transparent; color: inherit; font: inherit; cursor: pointer; text-align: left; }
+.rel-hit:hover { border-color: rgba(128,128,128,.55); }
+.rel-ring-wrap { position: relative; width: 132px; height: 132px; }
+.rel-ring { display: block; }
+.rel-ring-txt { position: absolute; inset: 0; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; pointer-events: none; }
+.rel-ring-txt strong { font-size: 22px; font-weight: 600; line-height: 1.1; }
+.rel-ring-txt span { font-size: 12px; opacity: .7; }
+.rel-src { font-size: 11px; opacity: .55; white-space: nowrap; }
+.rel-detail .kv { margin-bottom: 6px; }
+.chip.is-strong { border-color: #5f9e83; color: #5f9e83; }
+.rel-map-wrap { position: relative; width: 100%; display: flex; justify-content: center; }
+.rel-map-wrap canvas { display: block; max-width: 100%; }
+.rel-opt { font-style: normal; font-size: 10px; opacity: .45; margin-left: 6px; }
+
+/* ---------------------------------------------- 1.4.0 人物页：大卡（最亲的人）
+   只这一小段是新样式：现成的 mem-card 里塞两列头和一行称呼/禁区。
+   颜色全走变量，日夜两套皮肤不用单独调。 */
+.rel-core { display: grid; gap: 11px; cursor: pointer; }
+.rel-core-top { display: flex; gap: 14px; align-items: center; }
+.rel-core-id { flex: 1; min-width: 0; }
+.rel-core-name { font-size: 19px; font-weight: 650; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.rel-core-call { font-size: 14px; color: var(--ink-soft); margin-top: 4px; }
+.rel-core-bound { font-size: 13px; color: var(--warn); margin-top: 2px; }
+.rel-core-tone { font-size: 13px; color: var(--ink-faint); margin-top: 2px; }
+.rel-core-side { flex: none; text-align: right; }
+.rel-core-score { font-size: 25px; font-weight: 700; color: var(--accent); font-variant-numeric: tabular-nums; line-height: 1.1; }
+
+/* ---------------------------------------------- 1.4.0 人物页：字段行 + 记忆区
+   字段用「标签 + 输入框 + 改」的行式，不用卡片装短字段。
+   只有 input 在只读态去掉边框，点「改」才显出这是输入框。 */
+.rel-row { display: grid; grid-template-columns: 96px 1fr 32px; gap: 10px; align-items: center; }
+.rel-row.rel-row-4 { grid-template-columns: 96px 1fr 32px 20px; }
+.rel-row > span { font-size: 13px; color: var(--ink-faint); letter-spacing: .04em; }
+.rel-row input {
+  width: 100%; box-sizing: border-box; padding: 5px 9px; font-size: 14px;
+  background: transparent; border: 1px solid transparent; border-radius: var(--radius-sm);
+  color: var(--ink); transition: background .15s var(--ease), border-color .15s var(--ease);
+}
+.rel-row input:hover { border-color: var(--line); }
+.rel-row input[readonly] { cursor: default; }
+.rel-row input.is-editing {
+  background: var(--panel-2); border-color: var(--accent-line);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.rel-row-btn { font-size: 13px; color: var(--ink-faint); width: 32px; padding: 0; }
+.rel-row-btn:hover { color: var(--accent); }
+.rel-row-del { font-size: 15px; color: var(--ink-faint); width: 20px; padding: 0; line-height: 1; }
+.rel-row-del:hover { color: var(--warn); }
+
+/* 记忆区：关掉侧栏的 sticky，否则滚动时它会浮起来压住卡片 */
+.rel-mem-body { --mem-view: 420px; margin-top: 4px; }
+.rel-mem-sessions { position: static; max-height: 420px; overflow-y: auto; }
+.rel-mem-list { max-height: 420px; }
+
+/* 记忆页签：占满剩余视口，不再挤在页面底部 */
+.rel-mem-body { --mem-view: calc(100dvh - 330px); --mem-view-min: 320px; margin-top: 4px; }
+.rel-mem-sessions { position: static; max-height: max(320px, calc(100dvh - 330px)); overflow-y: auto; }
+.rel-mem-list { max-height: max(320px, calc(100dvh - 330px)); }
+
+/* 好感度榜上的关系标：点一下跳到那个人的档案页 */
+.rel-jump {
+  font-size: 12px; padding: 1px 9px; border-radius: 999px;
+  border: 1px solid var(--accent-line); color: var(--accent);
+  background: var(--accent-soft); line-height: 1.7; white-space: nowrap;
+}
+.rel-jump:hover { background: var(--accent); color: var(--panel); border-color: var(--accent); }
+.rel-jump-empty { border-color: var(--line); color: var(--ink-faint); background: transparent; }
+.rel-jump-empty:hover { border-color: var(--accent-line); color: var(--accent); background: var(--accent-soft); }
+
+/* ============ 关系标签：亮 · 透 · 低饱和九色 ============
+   三层区分：形状（第一层）→ 色相（第二层）→ 浓度（第三层）。
+   底色混到 transparent，让背景透过来；色相按皮肤分两套，白天亮、夜间更亮。 */
+:root, html[data-skin="day"] {
+  --rel-rose: #e08b98; --rel-clay: #d7a068; --rel-sage: #6cba8d;
+  --rel-teal: #5fada6; --rel-slate: #8798b8; --rel-amber: #c8a052;
+  --rel-brick: #c98a7e; --rel-neutral: #98a29b; --rel-mauve: #a98cae;
+}
+html[data-skin="night"] {
+  --rel-rose: #eab0b8; --rel-clay: #e0b98f; --rel-sage: #92d2ac;
+  --rel-teal: #8accc5; --rel-slate: #a4badb; --rel-amber: #dcc07e;
+  --rel-brick: #e0a394; --rel-neutral: #b8c1bc; --rel-mauve: #cbb2cc;
+}
+
+.rel-tag {
+  --c: var(--rel-neutral);
+  --fill: 14%;
+  --edge: 30%;
+  display: inline-flex; align-items: center; gap: 6px; flex: none;
+  padding: 2px 11px; border-radius: 999px; white-space: nowrap;
+  font-size: 12px; line-height: 1.55; letter-spacing: .02em; font-style: normal;
+  background: color-mix(in srgb, var(--c) var(--fill), transparent);
+  border: 1px solid color-mix(in srgb, var(--c) var(--edge), transparent);
+  color: var(--c);
+  position: relative;
+}
+.rel-tag i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .9; flex: none; display: inline-block; }
+.rel-tag-btn { cursor: pointer; transition: filter .15s var(--ease); }
+.rel-tag-btn:hover { filter: brightness(1.08); }
+
+/* 恋人：亮底 + 白字 + 柔光。重量靠字重和光晕，不靠压黑 */
+.rel-tag[data-rel="partner"] {
+  --c: var(--rel-rose);
+  background: var(--c); border-color: transparent; color: #fff;
+  font-weight: 700; font-size: 13px; padding: 3px 13px; letter-spacing: .04em;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--c) 22%, transparent);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, .18);
+}
+html[data-skin="night"] .rel-tag[data-rel="partner"] { color: #12181a; text-shadow: none; }
+.rel-tag[data-rel="partner"] i { background: currentColor; opacity: 1; }
+
+/* 家人：六边形 + 内圈第二道线 */
+.rel-tag[data-rel="family"] {
+  --c: var(--rel-clay); --fill: 18%;
+  border-radius: 0; border: 0;
+  clip-path: polygon(9px 0, calc(100% - 9px) 0, 100% 50%, calc(100% - 9px) 100%, 9px 100%, 0 50%);
+  background: color-mix(in srgb, var(--c) var(--fill), transparent);
+  font-weight: 600; padding: 3px 16px;
+}
+.rel-tag[data-rel="family"]::before {
+  content: ""; position: absolute; inset: 2px; pointer-events: none;
+  clip-path: polygon(8px 0, calc(100% - 8px) 0, 100% 50%, calc(100% - 8px) 100%, 8px 100%, 0 50%);
+  border: 1px solid color-mix(in srgb, var(--c) 38%, transparent);
+}
+.rel-tag[data-rel="family"] i { width: 6px; height: 6px; border-radius: 1px; transform: rotate(45deg); }
+
+/* 挚友：苔绿 + 内描边 */
+.rel-tag[data-rel="best_friend"] {
+  --c: var(--rel-sage); --fill: 19%;
+  border-color: transparent; font-weight: 600;
+  background: color-mix(in srgb, var(--c) var(--fill), transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 36%, transparent);
+}
+.rel-tag[data-rel="best_friend"] i { box-shadow: 0 0 0 2px color-mix(in srgb, var(--c) 24%, transparent); }
+
+/* 朋友：青绿，默认款 */
+.rel-tag[data-rel="friend"] { --c: var(--rel-teal); --fill: 13%; --edge: 32%; }
+.rel-tag[data-rel="friend"] i { border-radius: 50%; border: 1.5px solid currentColor; background: transparent; }
+
+/* 同事：灰蓝 + 方角虚线 */
+.rel-tag[data-rel="colleague"] {
+  --c: var(--rel-slate); --fill: 11%; --edge: 30%;
+  border-radius: 3px; border-style: dashed; font-size: 11.5px; letter-spacing: .06em;
+}
+.rel-tag[data-rel="colleague"] i { width: 2px; height: 10px; border-radius: 1px; }
+
+/* 师徒：琥珀 + 书签尖角 */
+.rel-tag[data-rel="mentor"] {
+  --c: var(--rel-amber); --fill: 17%;
+  border-radius: 4px 0 0 4px; border: 0; padding-right: 14px;
+  clip-path: polygon(0 0, calc(100% - 7px) 0, 100% 50%, calc(100% - 7px) 100%, 0 100%);
+  background: color-mix(in srgb, var(--c) var(--fill), transparent);
+}
+.rel-tag[data-rel="mentor"] i {
+  width: 0; height: 0; border-radius: 0; background: none;
+  border-left: 6px solid currentColor; border-top: 4px solid transparent; border-bottom: 4px solid transparent;
+}
+
+/* 对手：砖红 + 右上切角 + 极淡斜纹 */
+.rel-tag[data-rel="rival"] {
+  --c: var(--rel-brick); --fill: 17%;
+  border-radius: 0; border: 0; padding-right: 14px; font-weight: 600;
+  clip-path: polygon(0 0, calc(100% - 9px) 0, 100% 9px, 100% 100%, 0 100%);
+  background:
+    repeating-linear-gradient(135deg, color-mix(in srgb, var(--c) 15%, transparent) 0 4px, transparent 4px 8px),
+    color-mix(in srgb, var(--c) 9%, transparent);
+}
+.rel-tag[data-rel="rival"] i { width: 8px; height: 2px; border-radius: 1px; transform: rotate(-45deg); }
+
+/* 点头之交：只剩一条下划线，最轻 */
+.rel-tag[data-rel="acquaintance"] {
+  --c: var(--rel-neutral);
+  border-color: transparent; border-bottom: 1px solid color-mix(in srgb, var(--c) 50%, transparent);
+  border-radius: 0; padding: 2px 4px; background: transparent;
+  color: color-mix(in srgb, var(--c) 80%, transparent);
+}
+.rel-tag[data-rel="acquaintance"] i { width: 4px; height: 4px; opacity: .75; }
+
+/* 其他：灰紫 + 点线斜体 */
+.rel-tag[data-rel="other"] {
+  --c: var(--rel-mauve); --fill: 8%; --edge: 28%;
+  border-style: dotted; font-style: italic; letter-spacing: .04em;
+  color: color-mix(in srgb, var(--c) 88%, transparent);
+}
+.rel-tag[data-rel="other"] i { display: none; }
+
+/* 大字版（详情页名字下） */
+.rel-tag.is-big { font-size: 14px; padding: 4px 16px; gap: 8px; }
+.rel-tag.is-big[data-rel="family"] { padding: 4px 20px; }
+.rel-tag.is-big[data-rel="rival"],
+.rel-tag.is-big[data-rel="mentor"] { padding-right: 18px; }
+
+/* ---- 更新页：重磅更新配图 + 跳转按钮 ---- */
+
+
+.cl-hero-badge { position: absolute; top: 12px; left: 12px; z-index: 2;
+  font-size: 11.5px; letter-spacing: .6px; padding: 3px 11px; border-radius: 999px;
+  background: rgba(200,168,106,.94); color: #14100a; font-weight: 650; }
+.cl-hero-badge.soon { background: rgba(92,142,224,.94); color: #fff; }
+.cl-hero-quote { margin: 13px 0 0; font-size: 13.5px; line-height: 1.7;
+  color: var(--nj-ink-3, var(--ink-soft)); }
+.cl-jump { display: block; width: 100%; margin-top: 15px; padding: 10px 0;
+  font: inherit; font-size: 13.5px; cursor: pointer; border-radius: 9px;
+  border: 1px solid var(--nj-accent, var(--accent)); background: transparent;
+  color: var(--nj-accent, var(--accent)); transition: background .16s; }
+.cl-jump:hover { background: rgba(200,168,106,.12); }
+
+/* ---- 更新页：侧边栏提示、子页徽标、配图完整显示 ---- */
+
+
+
+
+
+
+
+
+/* 竖版宣传图很高，限高 + contain 才能一屏看全，不再被切掉 */
+.cl-hero{position:relative;margin:6px 0 18px;border-radius:12px;overflow:hidden;border:1px solid var(--line)}
+.cl-hero-img{display:block;width:100%;height:auto}
+

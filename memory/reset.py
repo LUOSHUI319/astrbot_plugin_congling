@@ -23,6 +23,9 @@ TABLES = (
     "mem_atom_tag", "mem_edge", "mem_atom", "mem_episode", "mem_entity",
     "mem_profile", "mem_subject", "affinity", "persona_state", "mem_diary",
     "event_ledger", "night_dream_plan",
+    # 1.4.0：关系表和自定义板块定义也要清。漏掉它们，全量重置之后会剩一堆
+    # 指向已删用户的孤儿数据，面板上还能看到「恋人：望山」，但记忆全没了。
+    "mem_relation", "mem_profile_section",
 )
 KEEP = ["人格设定（persona:*）", "插件配置", "msg_archive", "头像库", "qzone:auth"]
 

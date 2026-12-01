@@ -293,6 +293,15 @@ class PersonaService:
         return "关系：" + "；".join(parts) if parts else ""
 
     async def _state_line(self, event: Any) -> str:
+        # 情绪层在场时，「累不累、困不困」由它按九维疲惫说，这里不再按钟点猜。
+        # 不这么让位，同一轮里会出现「你有点困，说话更慢更短」和
+        # 「依恋 80 / 疲惫 72 / 倾向黏人」两份自述互相打脸。
+        # 注意：只让出这一句。人格规则、关系行、场景行、工具挂载全部照旧。
+        try:
+            if self.plugin.probe.should_yield("emotion"):
+                return ""
+        except Exception:
+            pass
         now = clock.struct()
         hour = now.tm_hour
         if 0 <= hour < 5:

@@ -1,10 +1,10 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="zh-CN" data-ui="night">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <script src="/api/plugin/page/bridge-sdk.js"></script>
-  <link rel="stylesheet" href="./style.1029c.css?v=131" />
+  <link rel="stylesheet" href="./style.1029c.css?v=148" />
   <link rel="stylesheet" href="./theme-v6.1029c.css?v=131" />
   <!-- 两套皮肤都挂着，靠 link.disabled 互斥，切换时不闪 -->
   <link rel="stylesheet" href="./night.1029c.css?v=131" id="cg-skin-night" />
@@ -52,7 +52,7 @@
   </script>
 </head>
 <body>
-<div id="build-tag" style="position:fixed;left:6px;bottom:4px;z-index:99999;font:10px/1 ui-monospace,Consolas,monospace;color:#8fa89b;opacity:.55;pointer-events:none">build v131</div>
+<div id="build-tag" style="position:fixed;left:6px;bottom:4px;z-index:99999;font:10px/1 ui-monospace,Consolas,monospace;color:#8fa89b;opacity:.55;pointer-events:none">build v203</div>
 
   <div class="app">
     <aside class="side">
@@ -64,21 +64,21 @@
           <span class="brand-cn">从绫开始</span>
         </span>
         <span class="brand-en">congling</span>
-        <span class="brand-ver" title="当前版本">1.3.1</span>
+        <span class="brand-ver" title="当前版本">1.4.5</span>
       </div>
       <nav id="nav">
         <button class="nav-item is-active" data-view="overview" data-short="概览">概览</button>
-        <button class="nav-item" data-view="changelog" data-short="更新">更新日志</button>
+        <button class="nav-item" data-view="changelog" data-short="更新">更新</button>
         <button class="nav-item" data-view="persona" data-short="人格">人格</button>
         <button class="nav-item" data-view="behavior" data-short="行为">行为</button>
         <button class="nav-item" data-view="memory" data-short="记忆">记忆</button>
-        <button class="nav-item" data-view="starmap" data-short="星图">记忆星图</button>
+        <button class="nav-item" data-view="people" data-short="人物">人物</button>
         <button class="nav-item" data-view="night" data-short="长夜">长夜</button>
         <button class="nav-item" data-view="diary" data-short="日记">日记</button>
-        <button class="nav-item" data-view="settings" data-short="设置">设置总览</button>
-        <button class="nav-item" data-view="settingsRead" data-short="快照">设置快照</button>
+        <button class="nav-item" data-view="settings" data-short="设置">设置</button>
         <button class="nav-item" data-view="tools" data-short="工具">工具</button>
         <button class="nav-item" data-view="qq" data-short="QQ">QQ</button>
+        <button class="nav-item" data-view="collab" data-short="协作">协作</button>
         <button class="nav-item" data-view="system" data-short="系统">系统</button>
       </nav>
       <div class="side-foot">
@@ -110,8 +110,8 @@
     </main>
   </div>
   <!-- night.js 要先于 app.js 执行：app.js 的 render 会在这里找 nj* 函数 -->
-  <script src="./night.1029c.js?v=131" defer></script>
-  <script src="./app.1029c.js?v=131" defer></script>
+  <script src="./night.1029c.js?v=203" defer></script>
+  <script src="./app.1029c.js?v=203" defer></script>
   <script src="./skin-switch.1031.js?v=131" defer></script>
 
   <!-- 手机端专用界面（mobile.html）的唯一入口。
@@ -141,6 +141,6 @@
       .mobile-entry { display: inline-flex; }
     }
   </style>
-  <a class="mobile-entry" href="./mobile.html?v=131" title="打开手机版界面">手机版 ›</a>
+  <a class="mobile-entry" href="./mobile.html?v=183" title="打开手机版界面">手机版 ›</a>
 </body>
 </html>

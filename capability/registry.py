@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import asyncio
+import random
 import time
 from collections import defaultdict
 from typing import Any
@@ -74,6 +75,9 @@ class CapabilityRegistry:
                     "errors": int(stat.get("errors", 0)),
                     "avg_ms": round(float(stat.get("total_ms", 0.0)) / calls, 1) if calls else 0.0,
                     "parameters": cap.parameters,
+                    # 面板要显示"现在能不能用"：单独 enabled 不够，
+                    # 整个能力模块关掉时单个能力也调不动。
+                    "available": bool(cap.enabled) and bool(self.cfg_enabled()),
                 }
             )
         return sorted(result, key=lambda item: (item["group"], item["name"]))
@@ -98,6 +102,13 @@ class CapabilityRegistry:
 
         if not self._allow(name, session_id):
             return CapabilityResult(ok=False, text="问得有点勤，先让我喘口气", error="rate_limited")
+
+        # 情绪 gate：让「她此刻的心情」影响能不能用这个工具。
+        # 默认关闭（collab.emotion_gate=false）；任何异常都放行（fail-open），
+        # 绝不允许"读不到情绪"变成"工具静默全禁"。
+        gate = self._emotion_gate(name)
+        if gate is not None:
+            return gate
 
         cached = await self._cache_get(cap, kwargs)
         if cached is not None:
@@ -131,6 +142,30 @@ class CapabilityRegistry:
         if result.ok and cap.cache_ttl > 0:
             await self._cache_set(cap, kwargs, result)
         return result
+
+    def _emotion_gate(self, name: str) -> CapabilityResult | None:
+        """情绪 gate。返回 None 表示放行，否则返回一条拒答结果。
+
+        系数语义见 core/peer.py：0 直接拒绝，0~1 按概率拒绝。
+        拒答文案用她自己的口气（"这会儿正生气，没心情发说说"），
+        而不是"操作失败"——模型看到前者会顺着演，看到后者会出戏。
+        """
+        try:
+            peer = getattr(self.plugin, "peer", None)
+            if peer is None:
+                return None
+            factor, reason = peer.gate(name)
+            if factor >= 1.0:
+                return None
+            if factor > 0.0 and random.random() >= factor:
+                return None
+            cap = self.caps.get(name)
+            text = reason or (cap.fallback if cap else "这个现在不太想弄")
+            logger.debug(f"[congling] 情绪 gate 拦下 {name}：{text}（系数 {factor}）")
+            return CapabilityResult(ok=False, text=text, error="emotion_gated")
+        except Exception as exc:
+            logger.debug(f"[congling] 情绪 gate 异常（放行）: {exc!r}")
+            return None
 
     def _normalize(self, data: Any, cap: Capability, elapsed: float) -> CapabilityResult:
         if isinstance(data, CapabilityResult):

@@ -1,4 +1,4 @@
-/* 从绫开始 · 插件页面
+﻿/* 从绫开始 · 插件页面
  * ⚠ index.html 实际加载的是 app.1029c.js（带版本后缀的那份）。
  *   改完本文件必须同步：Copy-Item app.js app.1029c.js
  *   否则页面还是旧的 —— 2026-11-06 踩过这个坑。
@@ -956,6 +956,1783 @@ async function renderProactive() {
   });
 }
 
+/* ================================================================ 协作
+   跨插件协作页。
+   视觉上刻意沿用概览页的那套语汇：group-banner 横幅、grid-stats 衬线大数字、
+   h2.sec 渐变竖条标题、panel + shadow-md 卡片、chip 胶囊、table.list 表格。
+   自己只补三类样式（雷达图 / 归属分段 / 连通行），且圆角阴影都取同一个变量，
+   这样两套皮肤（day / night）不用额外适配。 */
+const COLLAB_DRIVE_CN = {
+  attachment: "依恋", curiosity: "好奇", reflection: "反刍", duty: "责任",
+  social: "社交", fatigue: "疲惫", intimacy: "亲密", stress: "压力", joy: "喜悦",
+};
+// 固定轴序：雷达图不能跟着对象键序飘，否则每次刷新形状都变
+const COLLAB_DRIVE_ORDER = [
+  "attachment", "curiosity", "reflection", "duty", "social",
+  "fatigue", "intimacy", "stress", "joy",
+];
+const COLLAB_STATE = {
+  ok: { cls: "ok", mark: "✓", text: "一致" },
+  warn: { cls: "warn", mark: "!", text: "需要处理" },
+  drift: { cls: "bad", mark: "×", text: "不一致" },
+  unknown: { cls: "dim", mark: "?", text: "读不到" },
+};
+// 情绪 gate 的规则说明（与 core/peer.py 的 GATE_RULES 对应，只用于展示）
+const COLLAB_GATE_HINTS = [
+  { when: "生气", what: "不发说说 · 不换头像 · 查询降权", modes: ["angry"] },
+  { when: "回避", what: "主动类动作全部禁止", modes: ["shut"] },
+  { when: "害怕", what: "推掉需要外查的事", modes: ["afraid"] },
+  { when: "疲惫 ≥ 70", what: "查天气 / 翻网页 / 翻译降权 70%", tired: true },
+  { when: "喜悦 + 依恋高", what: "发说说加成 · 表情更密", boost: true },
+];
+
+function collabStyle() {
+  return `<style>
+  /* 只补概览页没有的三样东西，其余全部复用全局类 */
+  .cb-hero-acts{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .cb-hero-acts .group-banner-btn{font-size:13.5px;padding:5px 13px}
+
+  /* SVG：宽度交给容器，高度按 viewBox 等比。
+     写死 height 会在宽容器里按 meet 缩放并水平居中，留出大片空白；
+     而给 svg 自己加 max-width 又会在宽容器里居中留白——两种都会显空。
+     正确做法是让**容器**限宽并居中，svg 填满容器。 */
+  /* 只作用于自己画的两个大图（雷达、数据流）。
+     之前写成 .cb-page svg 通吃，结果把 njSpark 那种 66×24 的小曲线也拉到
+     整卡宽——线跟着放大，看着像拿马克笔描的。 */
+  .cb-radar-svg,.cb-fm-svg{display:block;width:100%;height:auto}
+  .cb-radar-svg{max-width:none;margin:0}
+  .cb-radar-grid{fill:none;stroke:var(--accent-line);stroke-width:1}
+  .cb-radar-axis{stroke:var(--accent-soft);stroke-width:1}
+  /* 标签从 ink-faint 提到 ink-soft：浅色下 faint(#71807a) 在 11px 小字上偏淡 */
+  .cb-radar-label{font-family:var(--v6-mono);font-size:11px;fill:var(--ink-soft)}
+  .cb-radar-label.hot{fill:var(--warn);font-weight:600}
+
+  /* 左列给定上限 340px：雷达本身是 320×300 的近方形，
+     拉成全宽(560+)会变成又高又扁的一整块，右列则被撑出大片空白。 */
+  .cb-mood-right > .cb-mood-kv{ padding-top:12px; border-top:1px solid var(--line-soft) }
+  /* 最强 / 最平静两格：把右侧下半截填满，而不是留一大片空白 */
+
+  .cb-items{display:grid;grid-template-columns:repeat(auto-fit,minmax(330px,1fr));gap:14px}
+  .cb-item{position:relative;background:var(--panel);border-radius:var(--radius-lg);
+    padding:19px 20px 17px 23px;box-shadow:var(--shadow-md);
+    display:flex;flex-direction:column;gap:11px;overflow:hidden;
+    transition:transform .22s var(--ease),box-shadow .22s var(--ease)}
+  .cb-item:hover{transform:translateY(-1px);box-shadow:var(--shadow-lg)}
+  .cb-item::before{content:"";position:absolute;left:0;top:15px;bottom:15px;width:3px;
+    border-radius:3px;background:linear-gradient(180deg,var(--accent-2),var(--accent))}
+  .cb-item.is-warn::before{background:linear-gradient(180deg,var(--warn),var(--warn));opacity:.85}
+  .cb-item-head{display:flex;align-items:baseline;gap:9px;flex-wrap:wrap}
+  .cb-item-head h3{margin:0;font-size:15.5px;font-weight:700;color:var(--ink)}
+  .cb-item-head p{margin:0;font-size:13.5px;color:var(--ink-soft)}
+  .cb-state{margin-left:auto;font-size:12.5px;white-space:nowrap}
+  .cb-state.ok{color:var(--accent)}
+  .cb-state.warn,.cb-state.bad{color:var(--warn)}
+  .cb-state.dim{color:var(--ink-faint)}
+
+  /* 归属分段：沿用 badge 的方角与描边语汇，但要做成可点的 */
+  .cb-seg{display:inline-flex;border:1px solid var(--line);border-radius:999px;
+    overflow:hidden;width:fit-content;background:var(--bg-soft)}
+  .cb-seg button{font:inherit;font-size:13px;padding:5px 15px;color:var(--ink-soft);
+    border:0;border-right:1px solid var(--line);background:transparent;
+    cursor:pointer;white-space:nowrap;transition:color .16s,background .16s}
+  .cb-seg button:last-child{border-right:0}
+  .cb-seg button:hover:not(:disabled):not(.on){color:var(--accent);background:var(--accent-soft)}
+  /* 文字色必须用 --panel：深色皮肤下 panel 是深色（配浅 accent），
+     浅色皮肤下 panel 是白色（配深 accent），两套都是高对比。
+     这里原本写的是 var(--bg)——而 --bg 在浅色皮肤里**没有被覆盖**，
+     仍是 #070d0a，于是深绿底上写近黑字，几乎看不见。 */
+  .cb-seg button.on{background:var(--accent);color:var(--panel);font-weight:600;cursor:default}
+  .cb-seg button:disabled{opacity:.45;cursor:not-allowed;text-decoration:line-through}
+
+  .cb-facts{font-size:12.5px;color:var(--ink-soft);line-height:1.85;
+    padding-top:10px;border-top:1px solid var(--line-soft)}
+  .cb-facts code{font-family:var(--v6-mono);font-size:11.5px;color:var(--ink)}
+  .cb-issue{margin-top:2px;padding:8px 12px;border-radius:8px;background:var(--warn-soft);
+    color:var(--warn);font-size:12.5px;line-height:1.6}
+
+  /* ================================================================
+     卡片三层（这是这一轮的核心改动）
+       一级：有阴影、圆角 18px —— 顶部横幅 / 情绪卡 / 数据流图，"要看的东西"
+       二级：只有边框、无阴影 —— 数据条 / 功能归属账页，"要扫的密度信息"
+       三级：无边框无阴影 —— 一键方案 / 改动记录，"操作和留痕"
+     之前所有东西都是同一种浮起卡片，视觉上分不出主次，所以显得平。
+     ================================================================ */
+  .cb-lv1{background:var(--panel);border-radius:var(--cb-r1);box-shadow:var(--cb-lv1)}
+  .cb-lv2{background:var(--panel);border:1px solid var(--line);border-radius:var(--cb-r2)}
+
+  /* ---- 顶部横幅（一级） ---- */
+  .cb-banner{display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+    padding:14px 18px;margin-bottom:14px}
+  .cb-banner b{font-size:15px;color:var(--ink)}
+  .cb-banner .cb-banner-acts{margin-left:auto;display:flex;gap:7px;flex-wrap:wrap}
+  .cb-banner-btn{font:inherit;font-size:12.5px;padding:5px 13px;border-radius:999px;
+    border:1px solid var(--line);background:transparent;color:var(--ink-soft);cursor:pointer;
+    transition:border-color .16s,color .16s}
+  .cb-banner-btn:hover{border-color:var(--accent);color:var(--accent)}
+
+  /* ---- 数据条（二级）：一格一格 + 右侧柱状图，共用一个容器 ---- */
+  .cb-data{display:flex;overflow:hidden}
+  .cb-data .cb-d{flex:1;padding:14px 16px;border-right:1px solid var(--line-soft);
+    display:flex;flex-direction:column;gap:1px;min-width:0}
+  .cb-data .cb-d:last-child{border-right:0}
+  .cb-data .cb-d b{font-family:Georgia,serif;font-size:23px;font-weight:700;line-height:1.1;
+    color:var(--ink);font-variant-numeric:tabular-nums}
+  .cb-data .cb-d span{font-size:12px;color:var(--ink-soft);white-space:nowrap;
+    overflow:hidden;text-overflow:ellipsis}
+  .cb-data .cb-plot{flex:0 0 200px;padding:12px 16px;border-left:1px solid var(--line-soft);
+    display:flex;flex-direction:column;gap:6px}
+  .cb-plot-head{display:flex;align-items:baseline;gap:6px;font-size:11.5px;color:var(--ink-faint)}
+  .cb-plot-head b{font-size:12px;color:var(--ink-soft);font-weight:600}
+  .cb-plot-head span{margin-left:auto;font-family:var(--v6-mono)}
+  .cb-bars i{flex:1;border-radius:3px 3px 1px 1px;background:var(--line);min-height:2px;
+    transition:height .3s var(--ease)}
+  .cb-bars i.on{background:linear-gradient(180deg,var(--cb-fish),var(--cb-fish-line))}
+
+  /* ---- 情绪卡（一级）：一个容器 + 中间一道分隔线 ---- */
+  .cb-mood{display:grid;grid-template-columns:minmax(0,320px) minmax(0,1fr);
+    overflow:hidden}
+  .cb-mood-left{padding:8px;display:flex;align-items:center;justify-content:center;
+    border-right:1px solid var(--line-soft);background:var(--bg-soft)}
+  .cb-mood-right{padding:18px 20px;display:flex;flex-direction:column;gap:11px;
+    justify-content:space-between}
+  .cb-mood-kv{display:flex;flex-direction:column;gap:2px;padding-top:10px;
+    border-top:1px solid var(--line-soft)}
+  .cb-mood-right > .cb-mood-kv:first-of-type{border-top:0;padding-top:0}
+  .cb-mood-kv .k{font-size:11.5px;color:var(--ink-faint);letter-spacing:.04em}
+  .cb-mood-kv .v{font-size:13px;color:var(--ink);line-height:1.55}
+  .cb-mood-mini{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding-top:10px;
+    border-top:1px solid var(--line-soft)}
+  .cb-mood-mini > div{display:flex;flex-direction:column;gap:2px}
+  .cb-mood-mini .k{font-size:11.5px;color:var(--ink-faint)}
+  .cb-mood-mini b{font-size:15px;color:var(--ink);font-weight:600}
+
+  /* ---- 功能归属（二级）：账页式，行分隔 + 左侧色条 ---- */
+  .cb-bl-row:hover{background:var(--accent-soft)}
+
+  /* ---- 一键方案（三级）：无阴影，只描边 ---- */
+  .cb-presets{display:flex;gap:8px;flex-wrap:wrap}
+  .cb-preset{flex:1;min-width:150px;text-align:left;font:inherit;color:inherit;cursor:pointer;
+    background:transparent;border:1px solid var(--line);border-radius:10px;padding:10px 13px;
+    transition:border-color .16s,background .16s}
+  .cb-preset:hover{border-color:var(--accent)}
+  .cb-preset.is-current{border-color:var(--accent);background:var(--accent-soft)}
+  .cb-preset b{display:block;font-size:13px;margin-bottom:2px;color:var(--ink)}
+  .cb-preset.is-current b{color:var(--accent)}
+  .cb-preset span{font-size:11.5px;color:var(--ink-faint);line-height:1.45}
+
+  /* 数据流：做成卡片，和上面的表格区块区分开 */
+  .cb-flows{display:grid;grid-template-columns:repeat(auto-fit,minmax(232px,1fr));gap:12px}
+  .cb-flow-card{position:relative;background:var(--panel);border-radius:var(--radius-lg);
+    box-shadow:var(--shadow-md);padding:15px 18px 15px 21px;
+    display:flex;flex-direction:column;gap:7px;overflow:hidden}
+  .cb-flow-card::before{content:"";position:absolute;left:0;top:13px;bottom:13px;width:3px;
+    border-radius:3px;background:linear-gradient(180deg,var(--accent-2),var(--accent))}
+  .cb-flow-card.is-off::before{background:var(--line)}
+  .cb-flow-top{display:flex;align-items:baseline;gap:9px}
+  .cb-flow-name{font-size:14px;color:var(--ink);font-weight:600}
+  .cb-flow-name i{font-style:normal;color:var(--ink-faint);margin:0 6px;font-size:12px}
+  .cb-flow-badge{margin-left:auto;font-size:11.5px;padding:1px 8px;border-radius:999px;white-space:nowrap}
+  .cb-flow-badge.ok{color:var(--accent);background:var(--accent-soft)}
+  .cb-flow-badge.off{color:var(--ink-faint);border:1px solid var(--line)}
+  .cb-flow-note{font-size:12px;color:var(--ink-soft);line-height:1.6}
+
+  .cb-mini{font:inherit;font-size:12.5px;padding:3px 11px;border-radius:999px;cursor:pointer;
+    border:1px solid var(--line);background:transparent;color:var(--ink-soft);
+    transition:color .16s,border-color .16s;white-space:nowrap}
+  .cb-mini:hover{color:var(--accent);border-color:var(--accent)}
+  .cb-mini:disabled{opacity:.45;cursor:default}
+
+  .cb-tip{font-size:13px;color:var(--ink-soft);line-height:1.75;margin-top:10px}
+
+  /* 改动记录：按天分组的时间轴（借记忆时间轴那套） */
+  .cb-tl-group{margin-bottom:20px}
+  .cb-tl-date{display:flex;align-items:baseline;gap:10px;padding-bottom:8px;
+    border-bottom:1px solid var(--line);margin-bottom:10px}
+  .cb-tl-date b{font-size:14px;font-weight:650;color:var(--ink)}
+  .cb-tl-date span{font-size:11.5px;color:var(--ink-faint)}
+  .cb-ev{position:relative;background:var(--panel);border:1px solid var(--line);
+    border-radius:10px;padding:10px 14px 11px;margin-bottom:8px;
+    display:flex;flex-direction:column;gap:5px;transition:border-color .16s}
+  .cb-ev:hover{border-color:var(--accent-line)}
+  .cb-ev:last-child{margin-bottom:0}
+  .cb-ev-head{display:flex;align-items:center;gap:8px}
+  .cb-ev-dot{width:6px;height:6px;border-radius:50%;background:var(--accent);flex:0 0 6px}
+  .cb-ev-time{font-family:var(--v6-mono);font-size:11.5px;color:var(--ink-faint)}
+  .cb-ev-head .cb-mini{margin-left:auto}
+  .cb-ev p{margin:0;font-size:12.5px;color:var(--ink-soft);line-height:1.6}
+
+  /* ================================================================
+     双色系统：鱼的心 = 冷色，从绫开始 = 暖色。
+     整页靠这两个色区分"这块归谁"，比清一色墨绿好认得多。
+     浅色皮肤下用深一点的，深色皮肤下用亮一点的——同一套变量名，两处定义。
+     ================================================================ */
+  .cb-page{
+    --cb-fish:#3f7fa0; --cb-fish-soft:rgba(63,127,160,.12); --cb-fish-line:rgba(63,127,160,.42);
+    --cb-cl:#96702c;   --cb-cl-soft:rgba(150,112,44,.12);   --cb-cl-line:rgba(150,112,44,.42);
+    /* 一级卡片（横幅/情绪/数据流）的阴影与圆角。三层的尺寸都在这里统一管 */
+    --cb-lv1:0 1px 2px rgba(35,43,38,.04), 0 12px 28px -20px rgba(35,43,38,.22);
+    --cb-r1:18px; --cb-r2:12px;
+  }
+  html[data-skin="night"] .cb-page{
+    --cb-fish:#7fb3d0; --cb-fish-soft:rgba(127,179,208,.15); --cb-fish-line:rgba(127,179,208,.45);
+    --cb-cl:#d2a968;   --cb-cl-soft:rgba(210,169,104,.15);   --cb-cl-line:rgba(210,169,104,.45);
+    --cb-lv1:0 2px 6px rgba(0,0,0,.32), 0 20px 40px -28px rgba(0,0,0,.85);
+  }
+
+  /* 归属卡片左侧竖条按归属方上色 */
+  .cb-item.is-fish::before{background:linear-gradient(180deg,var(--cb-fish),var(--cb-fish))}
+  .cb-item.is-cl::before{background:linear-gradient(180deg,var(--cb-cl),var(--cb-cl))}
+  .cb-item.is-fish .cb-item-head h3{color:var(--cb-fish)}
+  .cb-item.is-cl .cb-item-head h3{color:var(--cb-cl)}
+
+  /* 归属分段选中态也跟归属方走 */
+  .cb-seg button.on.fish{background:var(--cb-fish);color:var(--panel);box-shadow:none}
+  .cb-seg button.on.cl{background:var(--cb-cl);color:var(--panel);box-shadow:none}
+
+  /* 雷达图数据用鱼色（这是它的数据）。
+     fill 千万别省：SVG polygon 的默认填充是黑色，上一轮 CSS 去重把这条
+     砍成只剩 stroke，中间就糊成一片黑。 */
+  .cb-radar-data{fill:var(--cb-fish-soft);stroke:var(--cb-fish);stroke-width:2;stroke-linejoin:round}
+  .cb-radar-dot{fill:var(--cb-fish)}
+  .cb-mood-title{color:var(--cb-fish)}
+
+  /* ---------------- 数据流图 ---------------- */
+  /* 外观（底色/圆角/阴影）由 .cb-lv1 提供，这里只管内边距和宽度 */
+  .cb-fm-wrap{padding:16px 12px 12px;overflow:hidden;max-width:720px;margin:0 auto}
+  .cb-fm-node rect{fill:var(--panel);stroke-width:1.6;rx:11}
+  .cb-fm-node.fish rect{stroke:var(--cb-fish);fill:var(--cb-fish-soft)}
+  .cb-fm-node.cl rect{stroke:var(--cb-cl);fill:var(--cb-cl-soft)}
+  .cb-fm-node text{font-size:13px;fill:var(--ink);font-weight:600;
+    font-family:"Microsoft YaHei UI","PingFang SC",system-ui,sans-serif}
+  .cb-fm-node.mute rect{stroke:var(--line);fill:var(--bg-soft)}
+  .cb-fm-node.mute text{fill:var(--ink-faint);font-weight:400}
+  .cb-fm-wire{fill:none;stroke-width:1.9}
+  .cb-fm-wire.fish{stroke:var(--cb-fish)}
+  .cb-fm-wire.cl{stroke:var(--cb-cl)}
+  .cb-fm-wire.off{stroke:var(--ink-faint);stroke-dasharray:5 6;opacity:.55}
+  .cb-fm-label{font-size:11px;fill:var(--ink-soft);
+    font-family:"Cascadia Mono",Consolas,monospace}
+  #cb-ar-fish{fill:var(--cb-fish)}
+  #cb-ar-cl{fill:var(--cb-cl)}
+  #cb-ar-off{fill:var(--ink-faint)}
+  .cb-fm-empty{padding:22px 8px;text-align:center;color:var(--ink-soft);font-size:13px}
+
+  /* ---------------- 7 天柱状图 ---------------- */
+  .cb-bars-card{background:var(--panel);border-radius:var(--radius-lg);box-shadow:var(--shadow-md);
+    padding:16px 18px;display:flex;flex-direction:column;gap:10px}
+  .cb-bars-head{display:flex;align-items:baseline;gap:8px}
+  .cb-bars-head b{font-size:13.5px;color:var(--ink);font-weight:600}
+  .cb-bars-head span{font-size:11.5px;color:var(--ink-faint);margin-left:auto}
+  /* 七根柱 + 七组日期，柱身太细会退化成一条线。
+     无数据的天也给个可见的底色块，别让人以为图坏了。 */
+  .cb-bars{display:flex;align-items:flex-end;gap:5px;height:56px}
+  .cb-bars i{flex:1;border-radius:3px 3px 2px 2px;background:var(--line-soft);
+    min-height:7px;transition:height .3s var(--ease)}
+  .cb-bars i.on{background:linear-gradient(180deg,var(--cb-fish),var(--cb-fish-line))}
+  .cb-bars-x{display:flex;gap:5px}
+  .cb-bars-x span{flex:1;text-align:center;font-size:9.5px;color:var(--ink-faint);
+    font-family:var(--v6-mono)}
+  /* 非运行中的插件卡改成"换底色+弱化竖条"，不用整体 opacity：
+     opacity 会在浅色皮肤下把文字一起压淡，本来就看不清的还会更看不清。 */
+  .cb-item.is-mute{background:var(--bg-soft);box-shadow:none;border:1px solid var(--line)}
+  .cb-item.is-mute::before{background:var(--ink-faint);opacity:.45}
+  .cb-item.is-mute h3{color:var(--ink-soft)}
+  /* 有问题的卡片竖条仍然给警示色：归属色是"背景信息"，问题是要先看见的 */
+  .cb-item.is-fish.is-warn::before,
+  .cb-item.is-cl.is-warn::before{background:var(--warn)}
+  .cb-count{font-size:12.5px;color:var(--ink-faint);font-weight:400;margin-left:4px}
+
+  /* ================================================================
+     四视图共用组件
+     ================================================================ */
+  .cb-switch-row{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:20px}
+  .cb-switch-hint{font-size:12.5px;color:var(--ink-faint)}
+  .cb-switch{display:flex;gap:6px;flex-wrap:wrap;padding:5px;background:var(--panel);
+    border:1px solid var(--line);border-radius:999px;width:fit-content}
+  .cb-switch button{font:inherit;font-size:13px;padding:6px 16px;border-radius:999px;
+    border:0;background:transparent;color:var(--ink-soft);cursor:pointer;transition:.16s}
+  .cb-switch button:hover{color:var(--accent)}
+  .cb-switch button.on{background:var(--accent);color:var(--panel);font-weight:600}
+
+  .cb-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:var(--panel);
+    border:1px solid var(--line);border-radius:var(--radius);padding:13px 16px}
+  .cb-bar b{font-size:15px;color:var(--ink)}
+  .cb-dot{width:8px;height:8px;border-radius:50%;background:var(--ink-faint);flex:0 0 8px}
+  .cb-dot.ok{background:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+  .cb-mono-inline{font-family:var(--v6-mono);font-size:11.5px;color:var(--ink-faint)}
+  .cb-bar-act{margin-left:auto;display:flex;gap:7px;align-items:center}
+
+  .cb-sum{display:flex;background:var(--panel);border:1px solid var(--line);
+    border-radius:var(--radius);overflow:hidden;margin-top:12px}
+  .cb-sum > div{flex:1;padding:13px 16px;border-right:1px solid var(--line-soft);
+    display:flex;flex-direction:column;gap:2px;min-width:0}
+  .cb-sum > div:last-child{border-right:0}
+  .cb-sum .n{font-family:Georgia,serif;font-size:24px;font-weight:700;line-height:1.1;
+    color:var(--ink);font-style:normal;font-variant-numeric:tabular-nums}
+  .cb-sum .n.ok{color:var(--accent)}
+  .cb-sum .n.warn{color:var(--warn)}
+  .cb-sum .n em{font-size:13px;font-style:normal;color:var(--ink-faint);font-weight:400}
+  .cb-sum span{font-size:12.5px;color:var(--ink-soft)}
+
+  /* 账表 */
+  table.cb-ledger{width:100%;border-collapse:collapse;background:var(--panel);
+    border:1px solid var(--line);border-radius:var(--radius);overflow:hidden}
+  table.cb-ledger th{text-align:left;font-size:12px;font-weight:600;letter-spacing:.08em;
+    color:var(--ink-faint);background:var(--bg-soft);padding:10px 14px;
+    border-bottom:1px solid var(--line)}
+  table.cb-ledger td{padding:12px 14px;border-bottom:1px solid var(--line-soft);
+    vertical-align:top;font-size:13.5px;color:var(--ink-soft)}
+  table.cb-ledger tr:last-child td{border-bottom:0}
+  table.cb-ledger tbody tr:hover td{background:var(--accent-soft)}
+  .cb-lg-name{font-size:14px;font-weight:600;color:var(--ink)}
+  .cb-lg-desc{font-size:12px;color:var(--ink-faint);margin-top:2px}
+  .cb-lg-ev{font-size:12px;line-height:1.8;color:var(--ink-soft)}
+  .cb-lg-issue{margin-top:5px;padding:6px 9px;border-radius:6px;font-size:12px;
+    background:var(--warn-soft);color:var(--warn);line-height:1.55}
+
+  /* 一行式情绪条 */
+  .cb-line{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap;
+    background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);
+    padding:14px 16px;font-size:13px;color:var(--ink-soft)}
+  .cb-line b{font-family:Georgia,serif;font-size:21px;font-weight:700;color:var(--cb-fish)}
+
+  /* 通道小格子 */
+  .cb-ch{display:grid;grid-template-columns:repeat(auto-fit,minmax(148px,1fr));
+    background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);
+    overflow:hidden}
+  .cb-ch > div{padding:12px 16px;border-right:1px solid var(--line-soft);
+    display:flex;flex-direction:column;gap:2px}
+  .cb-ch > div:last-child{border-right:0}
+  .cb-ch .t{font-size:13px;color:var(--ink)}
+  .cb-ch .s{font-size:12px}
+  .cb-ch .s.on{color:var(--accent)}
+  .cb-ch .s.off{color:var(--ink-faint)}
+
+  /* 双栏交接 */
+  .cb-split{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  .cb-col{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);
+    padding:4px 0 10px;overflow:hidden}
+  .cb-col.fish{border-left:3px solid var(--cb-fish)}
+  .cb-col.cl{border-left:3px solid var(--cb-cl)}
+  .cb-col-head{display:flex;align-items:center;gap:8px;padding:12px 16px 10px;
+    font-size:13.5px;font-weight:700;color:var(--ink);border-bottom:1px solid var(--line-soft)}
+  .cb-col.fish .cb-col-head{color:var(--cb-fish)}
+  .cb-col.cl .cb-col-head{color:var(--cb-cl)}
+  .cb-col-head em{margin-left:auto;font-style:normal;font-size:12px;font-weight:400;
+    color:var(--ink-faint)}
+  .cb-dot-mark{width:7px;height:7px;border-radius:50%;background:currentColor;flex:0 0 7px}
+  .cb-duty{padding:12px 16px;border-bottom:1px solid var(--line-soft)}
+  .cb-duty:last-child{border-bottom:0}
+  .cb-duty-head{display:flex;align-items:baseline;gap:8px}
+  .cb-duty-head b{font-size:14px;color:var(--ink)}
+  .cb-duty-desc{font-size:12px;color:var(--ink-faint);margin:2px 0 8px}
+  .cb-duty.is-warn{background:var(--warn-soft)}
+
+  /* 协作诊断 */
+  .cb-diag-row{background:var(--panel);border:1px solid var(--line);
+    border-left:3px solid var(--line);border-radius:var(--radius);
+    padding:13px 16px;margin-bottom:9px}
+  .cb-diag-row.is-high{border-left-color:var(--warn)}
+  .cb-diag-top{display:flex;align-items:baseline;gap:9px;flex-wrap:wrap}
+  .cb-diag-top b{font-size:14px;color:var(--ink)}
+  .cb-diag-text{font-size:13px;color:var(--ink-soft);margin-top:5px;line-height:1.7}
+  .cb-diag-key{font-family:var(--v6-mono);font-size:11.5px;color:var(--ink-faint);margin-top:6px}
+  .cb-diag-ok{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);
+    padding:16px;font-size:13px;color:var(--ink-soft)}
+
+  /* 融合版：账页行（比表格松，比卡片紧） */
+  .cb-bl{display:flex;flex-direction:column;gap:0;background:var(--panel);
+    border:1px solid var(--line);border-radius:var(--radius);overflow:hidden}
+  .cb-bl-row{display:grid;grid-template-columns:minmax(0,300px) minmax(0,1fr);
+    gap:16px;padding:14px 16px;border-bottom:1px solid var(--line-soft);
+    border-left:3px solid transparent}
+  .cb-bl-row:last-child{border-bottom:0}
+  .cb-bl-row.fish{border-left-color:var(--cb-fish)}
+  .cb-bl-row.cl{border-left-color:var(--cb-cl)}
+  .cb-bl-row.is-warn{background:var(--warn-soft)}
+  .cb-bl-title{font-size:14px;font-weight:600;color:var(--ink);margin-bottom:8px}
+  .cb-bl-title span{font-weight:400;font-size:12px;color:var(--ink-faint);margin-left:8px}
+  .cb-bl-side{display:flex;flex-direction:column;gap:5px;justify-content:center}
+  .cb-bl-facts{font-size:12px;color:var(--ink-soft);line-height:1.7}
+
+  .cb-seg.compact button{font-size:11.5px;padding:3px 11px}
+
+  @media(max-width:760px){
+    .cb-bl-row{grid-template-columns:1fr;gap:9px}
+    .cb-split{grid-template-columns:1fr}
+    .cb-sum{flex-wrap:wrap}
+    .cb-sum > div{flex:1 0 50%;border-bottom:1px solid var(--line-soft)}
+    .cb-switch{width:100%;justify-content:center}
+  }
+
+  /* ----------------------------------------------------------------
+     浅色皮肤专享补强。
+     从绫的浅色主题里 --line 是 rgba(35,43,38,.085)、--shadow-md 也很淡，
+     而卡片底色是纯白、页面底色是 #f8f6f0 —— 两者差得太少，
+     白卡片压在米白背景上等于没有边界，元信息文字也发虚。
+     这里只补边界和次级文字的对比，不动色相，也不影响深色皮肤。
+     全部限定在 .cb-page 内，避免污染其他页面。
+     ---------------------------------------------------------------- */
+  html[data-skin="day"] .cb-page .cb-item,
+  html[data-skin="day"] .cb-page .cb-flow-card,
+  html[data-skin="day"] .cb-page .cb-preset,
+  html[data-skin="day"] .cb-page .cb-mood-left,
+  html[data-skin="day"] .cb-page .cb-mood-right,
+  html[data-skin="day"] .cb-page .stat{
+    border: 1px solid rgba(35, 43, 38, .13);
+  }
+  html[data-skin="day"] .cb-page .cb-preset.is-current{
+    border-color: var(--accent);
+    box-shadow: var(--shadow-md), inset 0 0 0 1px var(--accent);
+  }
+  html[data-skin="day"] .cb-page .cb-item.is-mute{
+    background: #f1ede2;
+    border-color: rgba(35, 43, 38, .10);
+  }
+  html[data-skin="day"] .cb-page .cb-seg{
+    border-color: rgba(35, 43, 38, .18);
+    background: #f4f0e6;
+  }
+  html[data-skin="day"] .cb-page .cb-flow-badge.off,
+  html[data-skin="day"] .cb-page .badge,
+  html[data-skin="day"] .cb-page .cb-mini{
+    border-color: rgba(35, 43, 38, .20);
+  }
+  html[data-skin="day"] .cb-page .chip{
+    border: 1px solid rgba(35, 43, 38, .12);
+  }
+  /* 浅色下「让位」胶囊用暖金，跟正文的墨绿拉开 */
+  html[data-skin="day"] .cb-page .chip.off{
+    color: #8a6620;
+    border-color: rgba(154, 117, 48, .38);
+    background: rgba(154, 117, 48, .09);
+  }
+  html[data-skin="day"] .cb-page .cb-facts{
+    color: #4a554e;
+  }
+  html[data-skin="day"] .cb-page .cb-tip,
+  html[data-skin="day"] .cb-page .cb-flow-note{
+    color: #4a554e;
+  }
+  html[data-skin="day"] .cb-page .group-banner{
+    border-color: rgba(35, 43, 38, .13);
+  }
+  /* theme-v6.css 里有一条 :root[data-ui=night] .stat .num{color:var(--v6-cream)}，
+     而 --v6-cream 是 #f6f0e4 米白、两套皮肤都没覆盖它。深色底上没问题，
+     浅色皮肤下卡片是纯白，米白数字等于隐形——本机四个大数字看不清就是这个。
+     皮肤文件已经修了，这里再兜一层，免得换皮/重装时又退回去。 */
+  html[data-skin="day"] .cb-page .stat .num{
+    color: var(--ink);
+    text-shadow: none;
+  }
+
+  @media(max-width:820px){
+    .cb-mood{grid-template-columns:1fr}
+    .cb-items{grid-template-columns:1fr}
+    .cb-state{margin-left:0}
+  }
+  </style>`;
+}
+
+/* ================================================================
+   四视图的公共件
+   （这一段曾被一次错误的 CSS 去重脚本整段删掉——当时用 "/* 九维雷达"
+    当区间终点，而那个注释在 collabRadar 前面，区间把这里的 JS 也包进去了。
+    重建时改成用 </style>`; } 之后定位，别再犯。）
+   ================================================================ */
+const COLLAB_MODES = [
+  { key: "blend", label: "融合版", hint: "账页骨架 + 双色 + 手账视觉" },
+  { key: "ledger", label: "分工账页", hint: "表格逐行核对，密度最高" },
+  { key: "split", label: "双栏交接", hint: "左右分栏看谁管得多" },
+  { key: "diag", label: "协作诊断", hint: "问题优先，排查哪段没接上" },
+];
+const COLLAB_MODE_STORE = "congling.collab.mode";
+
+/* 当前视图记在内存里，localStorage 只当"尽量记住"用。
+   面板跑在 iframe 里，存储可能被策略拦掉（setItem 抛 SecurityError）；
+   原来只用 localStorage，异常被 catch 吞了，读回来永远是默认值，
+   表现就是"点了切换没反应"。 */
+let collabModeMemo = "";
+
+function collabMode() {
+  if (collabModeMemo) return collabModeMemo;
+  try {
+    const key = localStorage.getItem(COLLAB_MODE_STORE);
+    if (key && COLLAB_MODES.some((m) => m.key === key)) {
+      collabModeMemo = key;
+      return key;
+    }
+  } catch (err) {}
+  return "blend";
+}
+
+function collabSwitch(key) {
+  if (!key) return;
+  collabModeMemo = key;
+  try {
+    localStorage.setItem(COLLAB_MODE_STORE, key);
+  } catch (err) {}
+  renderCollab();
+}
+
+function collabSwitcher(mode) {
+  return `<div class="cb-switch-row"><div class="cb-switch">
+    ${COLLAB_MODES.map(
+      (m) => `<button type="button" data-cb-mode="${m.key}"
+        onclick="collabSwitch('${m.key}')"
+        class="${m.key === mode ? "on" : ""}" title="${esc(m.hint)}">${esc(m.label)}</button>`
+    ).join("")}
+  </div><span class="cb-switch-hint">四种排法，选一个顺手的；选择会记住</span></div>`;
+}
+
+/* 归属方向 → 色调 class（鱼=冷、从绫=暖） */
+function collabTone(v) {
+  return v === "fish" ? " fish" : v === "congling" ? " cl" : "";
+}
+
+function collabStateBadge(state) {
+  const st = COLLAB_STATE[state] || COLLAB_STATE.unknown;
+  return `<span class="cb-state ${st.cls}">${st.mark} ${st.text}</span>`;
+}
+
+/* 归属分段按钮（各视图共用，事件由 bindCollabEvents 统一绑） */
+function collabSeg(row, compact) {
+  const disabled = new Set(row.disabled || []);
+  return `<div class="cb-seg${compact ? " compact" : ""}">${(row.segments || [])
+    .map((seg) => {
+      const on = seg.value === row.authority;
+      const no = disabled.has(seg.value);
+      const off = no || row.editable === false;
+      return `<button type="button"
+        data-cb-key="${esc(row.key)}" data-cb-value="${esc(seg.value)}"
+        data-cb-label="${esc(seg.label)}"
+        class="${on ? "on" + collabTone(seg.value) : ""}"
+        ${off && !on ? "disabled" : ""}
+        ${no ? 'title="鱼的心不提供这项能力"' : on ? 'title="当前就归它"' : ""}
+      >${esc(seg.label)}</button>`;
+    })
+    .join("")}</div>`;
+}
+
+/* 九维雷达：纯内联 SVG。
+   注意 fill/stroke 作为 presentation attribute **不认 var()**，
+   必须落到上面的 CSS 类里，否则整张图没颜色（而且不报错）。 */
+function collabRadar(drives) {
+  const src = drives || {};
+  const keys = COLLAB_DRIVE_ORDER.filter((k) => k in src);
+  if (keys.length < 3) {
+    return `<div class="empty" style="box-shadow:none;background:none">读不到九维</div>`;
+  }
+  const cx = 160, cy = 148, R = 100, n = keys.length;
+  const pt = (i, r) => {
+    const a = -Math.PI / 2 + (i * 2 * Math.PI) / n;
+    return [cx + r * Math.cos(a), cy + r * Math.sin(a)];
+  };
+  const poly = (f) => keys.map((_, i) => pt(i, R * f).join(",")).join(" ");
+
+  const grid = [0.34, 0.67, 1]
+    .map((f) => `<polygon class="cb-radar-grid" points="${poly(f)}"/>`)
+    .join("");
+  const axes = keys
+    .map((_, i) => {
+      const [x, y] = pt(i, R);
+      return `<line class="cb-radar-axis" x1="${cx}" y1="${cy}" x2="${x}" y2="${y}"/>`;
+    })
+    .join("");
+  const dataPts = keys
+    .map((k, i) => pt(i, (R * Math.max(0, Math.min(100, Number(src[k]) || 0))) / 100).join(","))
+    .join(" ");
+  const dots = keys
+    .map((k, i) => {
+      const [x, y] = pt(i, (R * Math.max(0, Math.min(100, Number(src[k]) || 0))) / 100);
+      return `<circle class="cb-radar-dot" cx="${x}" cy="${y}" r="2.6"/>`;
+    })
+    .join("");
+  const labels = keys
+    .map((k, i) => {
+      const [x, y] = pt(i, R + 22);
+      const anchor = Math.abs(x - cx) < 6 ? "middle" : x > cx ? "start" : "end";
+      const v = Math.round(Number(src[k]) || 0);
+      const hot = (k === "fatigue" || k === "stress") && v >= 65;
+      return `<text class="cb-radar-label${hot ? " hot" : ""}" x="${x}" y="${y}"
+        text-anchor="${anchor}" dominant-baseline="middle">${esc(COLLAB_DRIVE_CN[k] || k)} ${v}</text>`;
+    })
+    .join("");
+
+  // 不能写死 height：viewBox 比例和容器宽不一致时，SVG 会按 meet 缩放并水平居中，
+  // 左右留出大片空白（本机在 700px 宽下每边近 200px）。交给 CSS 的 height:auto 算。
+  return `<svg class="cb-radar-svg" viewBox="0 0 320 300" role="img" aria-label="九维情绪">
+    ${grid}${axes}
+    <polygon class="cb-radar-data" points="${dataPts}"/>
+    ${dots}${labels}
+  </svg>`;
+}
+
+function collabSegments(row) {
+  const disabled = new Set(row.disabled || []);
+  return `<div class="cb-seg">${(row.segments || [])
+    .map((seg) => {
+      const on = seg.value === row.authority;
+      const no = disabled.has(seg.value);
+      const off = no || row.editable === false;
+      const tone = seg.value === "fish" ? "fish" : seg.value === "congling" ? "cl" : "";
+      return `<button type="button"
+        data-cb-key="${esc(row.key)}" data-cb-value="${esc(seg.value)}"
+        data-cb-label="${esc(seg.label)}"
+        class="${on ? "on " + tone : ""}"
+        ${off && !on ? "disabled" : ""}
+        ${no ? 'title="鱼的心不提供这项能力"' : on ? 'title="当前就归它"' : ""}
+      >${esc(seg.label)}</button>`;
+    })
+    .join("")}</div>`;
+}
+
+/* 数据流图：左「鱼的心 · 情绪」，右「从绫」的若干落点。
+   正向流用鱼色（情绪是源头），反向流（记忆→情绪）用从绫色。
+   断的那条画虚线并变灰，一眼能看出是哪一段没接上。 */
+function collabFlowMap(flows) {
+  const list = flows || [];
+  if (!list.length) {
+    return `<div class="cb-fm-empty">还没有可展示的通道</div>`;
+  }
+  const fwd = list.filter((f) => f.from === "情绪");
+  const back = list.filter((f) => f.from !== "情绪");
+
+  const W = 560;
+  const H = back.length ? 380 : 330;
+  const nodeH = 44;
+  const leftX = 34, leftW = 132;
+  const rightX = 392, rightW = 138;
+  const leftCY = 176;
+  const topY = 32;
+  const gapY = fwd.length > 1 ? (250 - topY) / (fwd.length - 1) : 0;
+
+  const node = (x, y, w, label, cls) => `
+    <g class="cb-fm-node ${cls}">
+      <rect x="${x}" y="${y - nodeH / 2}" width="${w}" height="${nodeH}" rx="11"/>
+      <text x="${x + w / 2}" y="${y}" text-anchor="middle" dominant-baseline="middle">${esc(label)}</text>
+    </g>`;
+
+  let svg = `
+    <defs>
+      <marker id="cb-ar-fish" viewBox="0 0 10 10" refX="9" refY="5"
+        markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0,0 L10,5 L0,10 z"/>
+      </marker>
+      <marker id="cb-ar-cl" viewBox="0 0 10 10" refX="9" refY="5"
+        markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0,0 L10,5 L0,10 z"/>
+      </marker>
+      <marker id="cb-ar-off" viewBox="0 0 10 10" refX="9" refY="5"
+        markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0,0 L10,5 L0,10 z"/>
+      </marker>
+    </defs>`;
+
+  // 左节点：情绪
+  svg += node(leftX, leftCY, leftW, "情绪", "fish");
+
+  // 右节点 + 正向连线
+  fwd.forEach((f, i) => {
+    const y = topY + i * gapY;
+    const cls = f.ok ? "fish" : "off";
+    const marker = f.ok ? "url(#cb-ar-fish)" : "url(#cb-ar-off)";
+    const x1 = leftX + leftW + 6, y1 = leftCY;
+    const x2 = rightX - 6, y2 = y;
+    const cx1 = x1 + 90, cx2 = x2 - 90;
+    svg += `<path class="cb-fm-wire ${cls}" d="M${x1},${y1} C${cx1},${y1} ${cx2},${y2} ${x2},${y2}"
+      marker-end="${marker}"/>`;
+    svg += node(rightX, y, rightW, f.to, f.ok ? "cl" : "mute");
+    // 通道说明挂在曲线中点附近
+    const midX = (x1 + x2) / 2, midY = (y1 + y2) / 2 - 7;
+    svg += `<text class="cb-fm-label" x="${midX}" y="${midY}" text-anchor="middle">${esc(
+      f.note || ""
+    )}</text>`;
+  });
+
+  // 反向流：记忆 → 情绪
+  back.forEach((f, i) => {
+    const y = 320 + i * 52;
+    const cls = f.ok ? "cl" : "off";
+    const marker = f.ok ? "url(#cb-ar-cl)" : "url(#cb-ar-off)";
+    const x1 = rightX - 6, y1 = y;
+    const x2 = leftX + leftW + 6, y2 = leftCY + 26;
+    const cx1 = x1 - 100, cx2 = x2 + 100;
+    svg += `<path class="cb-fm-wire ${cls}" d="M${x1},${y1} C${cx1},${y1} ${cx2},${y2} ${x2},${y2}"
+      marker-end="${marker}"/>`;
+    svg += node(rightX, y, rightW, f.from, f.ok ? "cl" : "mute");
+    svg += `<text class="cb-fm-label" x="${(x1 + x2) / 2}" y="${(y1 + y2) / 2 + 16}"
+      text-anchor="middle">${esc(f.note || "")}</text>`;
+  });
+
+  return `<svg class="cb-fm-svg" viewBox="0 0 ${W} ${H}" role="img"
+    aria-label="情绪与记忆的数据流">${svg}</svg>`;
+}
+
+/* 只要 SVG；卡片外壳由调用方给（融合版用 .cb-lv1 .cb-fm-wrap） */
+function collabFlowMapInner(flows) {
+  return collabFlowMap(flows);
+}
+
+/* 最近 7 天开口次数：数据条右侧那一小块，不用单独成卡 */
+function collabDailyBars(daily) {
+  const list = daily || [];
+  if (!list.length) return "";
+  const max = Math.max(1, ...list.map((d) => Number(d.count) || 0));
+  const total = list.reduce((sum, d) => sum + (Number(d.count) || 0), 0);
+  return `<div class="cb-plot">
+    <div class="cb-plot-head"><b>7 天开口</b><span>${total} 次</span></div>
+    <div class="cb-bars">${list
+      .map((d) => {
+        const c = Number(d.count) || 0;
+        const h = c ? Math.max(8, (c / max) * 100) : 3;
+        return `<i class="${c ? "on" : ""}" style="height:${h}%" title="${esc(d.day)} · ${c} 次"></i>`;
+      })
+      .join("")}</div>
+    <div class="cb-bars-x">${list
+      .map((d) => `<span>${esc(String(d.day || "").slice(-2))}</span>`)
+      .join("")}</div>
+  </div>`;
+}
+
+/* ---------------- 视图 1：分工账页 ---------------- */
+function collabViewLedger(data) {
+  const peer = data.peer || {};
+  const items = data.items || [];
+  const flows = data.flows || [];
+  const issues = data.issues || [];
+  const stats = data.stats || {};
+  const presets = data.presets || [];
+  const snapshots = data.snapshots || [];
+  const peerOk = !!peer.present;
+  const okCount = items.filter((i) => i.state === "ok").length;
+  const flowOk = flows.filter((f) => f.ok).length;
+
+  const authorityMap = {};
+  items.forEach((it) => { authorityMap[it.key] = it.authority; });
+
+  const rows = items
+    .map((row) => `<tr>
+      <td>
+        <div class="cb-lg-name">${esc(row.title)}</div>
+        <div class="cb-lg-desc">${esc(row.desc)}</div>
+      </td>
+      <td>${collabSeg(row, true)}</td>
+      <td>${collabStateBadge(row.state)}</td>
+      <td class="cb-lg-ev">
+        ${(row.facts || []).map((f) => `<div>${esc(f)}</div>`).join("")}
+        ${(row.issues || []).map((i) => `<div class="cb-lg-issue">${esc(i.text)}</div>`).join("")}
+      </td>
+    </tr>`)
+    .join("");
+
+  return `
+    <div class="cb-bar">
+      <span class="cb-dot ${peerOk ? "ok" : ""}"></span>
+      <b>${peerOk ? esc(peer.name) : "未接入对端"}</b>
+      ${peerOk ? `<span class="cb-mono-inline">v${esc(peer.version || "?")}</span>` : ""}
+      ${peerOk && (peer.drivers || []).length ? `<span class="chip on">情绪接口可达</span>` : ""}
+      <span class="cb-bar-act">
+        <button class="cb-mini" id="cb-probe">重新探测</button>
+      </span>
+    </div>
+
+    <div class="cb-sum">
+      <div><i class="n ok">${okCount}</i><span>分工一致</span></div>
+      <div><i class="n ${items.length - okCount ? "warn" : ""}">${items.length - okCount}</i><span>待核对</span></div>
+      <div><i class="n">${flowOk}<em>/${flows.length}</em></i><span>通道就绪</span></div>
+      <div><i class="n">${esc(stats.memory_atoms ?? "—")}</i><span>长期记忆 · 条</span></div>
+    </div>
+
+    <h2 class="sec">功能账表</h2>
+    <table class="cb-ledger">
+      <thead><tr>
+        <th style="width:30%">功能</th><th style="width:26%">归属</th>
+        <th style="width:14%">核对</th><th>依据</th>
+      </tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+    <div class="cb-tip">归属是「意图」，核对是「实际配置对不对得上」。分两列看，才不会把"选了鱼"当成"鱼正在负责"。</div>
+
+    <h2 class="sec">当前情绪</h2>
+    <div class="cb-line">
+      <b>${esc((data.emotion || {}).mode_cn || "—")}</b>
+      <span>责怪 ${esc(Math.round(Number((data.emotion || {}).blame) || 0))}</span>
+      <span>社交 ${esc(Math.round(Number(((data.emotion || {}).drives || {}).social) || 0))} 最高</span>
+      <span>压力 ${esc(Math.round(Number(((data.emotion || {}).drives || {}).stress) || 0))} 最低</span>
+    </div>
+
+    <h2 class="sec">交接通道</h2>
+    <div class="cb-ch">
+      ${flows
+        .map(
+          (f) => `<div><span class="t">${esc(f.from)} → ${esc(f.to)}</span>
+            <span class="s ${f.ok ? "on" : "off"}">${esc(f.note || (f.ok ? "通" : "断"))}</span></div>`
+        )
+        .join("")}
+    </div>
+
+    ${presets.length ? `<h2 class="sec">一键方案</h2><div class="cb-presets">
+      ${presets
+        .map((pr) => {
+          const same = Object.keys(pr.items || {}).every((k) => authorityMap[k] === pr.items[k]);
+          return `<button class="cb-preset${same ? " is-current" : ""}" data-cb-preset="${esc(pr.key)}">
+            <b>${esc(pr.label)}${same ? " · 当前" : ""}</b><span>${esc(pr.desc)}</span></button>`;
+        })
+        .join("")}
+    </div>` : ""}
+
+    ${collabSnapTable(snapshots)}`;
+}
+
+/* ---------------- 视图 2：双栏交接 ---------------- */
+function collabViewSplit(data) {
+  const peer = data.peer || {};
+  const items = data.items || [];
+  const presets = data.presets || [];
+  const snapshots = data.snapshots || [];
+  const peerOk = !!peer.present;
+
+  const fishItems = items.filter((i) => i.authority === "fish");
+  const clItems = items.filter((i) => i.authority === "congling");
+  const offItems = items.filter((i) => i.authority !== "fish" && i.authority !== "congling");
+
+  const duty = (row) => `<div class="cb-duty${row.state === "ok" ? "" : " is-warn"}">
+    <div class="cb-duty-head">
+      <b>${esc(row.title)}</b>
+      ${row.state === "ok" ? "" : `<span class="cb-state warn">! 需处理</span>`}
+    </div>
+    <div class="cb-duty-desc">${esc(row.desc)}</div>
+    ${collabSeg(row, true)}
+    ${(row.issues || []).map((i) => `<div class="cb-lg-issue">${esc(i.text)}</div>`).join("")}
+  </div>`;
+
+  const col = (title, list, side) => `<div class="cb-col ${side}">
+    <div class="cb-col-head"><span class="cb-dot-mark"></span>${esc(title)}
+      <em>${list.length} 项</em></div>
+    ${list.length ? list.map(duty).join("") : `<div class="empty">这一侧暂时没有职责</div>`}
+  </div>`;
+
+  return `
+    <div class="cb-bar">
+      <span class="cb-dot ${peerOk ? "ok" : ""}"></span>
+      <b>${peerOk ? esc(peer.name) : "未接入对端"}</b>
+      ${peerOk ? `<span class="cb-mono-inline">v${esc(peer.version || "?")}</span>` : ""}
+      <span class="cb-bar-act"><button class="cb-mini" id="cb-probe">重新探测</button></span>
+    </div>
+
+    <div class="cb-split">
+      ${col("鱼的心负责", fishItems, "fish")}
+      ${col("从绫开始负责", clItems, "cl")}
+    </div>
+    ${offItems.length ? `<h2 class="sec">已关闭</h2><div class="cb-split">${col("关闭", offItems, "")}</div>` : ""}
+
+    ${presets.length ? `<h2 class="sec">一键方案</h2><div class="cb-presets">
+      ${presets.map((pr) => `<button class="cb-preset" data-cb-preset="${esc(pr.key)}">
+        <b>${esc(pr.label)}</b><span>${esc(pr.desc)}</span></button>`).join("")}
+    </div>` : ""}
+
+    ${collabSnapTable(snapshots)}`;
+}
+
+/* ---------------- 视图 3：协作诊断 ---------------- */
+function collabViewDiag(data) {
+  const peer = data.peer || {};
+  const items = data.items || [];
+  const flows = data.flows || [];
+  const issues = data.issues || [];
+  const peerOk = !!peer.present;
+  const badItems = items.filter((i) => i.state !== "ok");
+  const badFlows = flows.filter((f) => !f.ok);
+
+  const issueList = issues.length
+    ? issues
+        .map(
+          (i) => `<div class="cb-diag-row${i.level === "high" ? " is-high" : ""}">
+            <div class="cb-diag-top">
+              <b>${esc(i.title || "")}</b>
+              <span class="badge ${i.level === "high" ? "warn" : "off"}">${
+                i.level === "high" ? "要紧" : i.level === "mid" ? "建议处理" : "可选"
+              }</span>
+            </div>
+            <div class="cb-diag-text">${esc(i.text)}</div>
+            ${i.key ? `<div class="cb-diag-key">${esc(i.key)}</div>` : ""}
+          </div>`
+        )
+        .join("")
+    : `<div class="cb-diag-ok">没有发现冲突 —— 六项配置与意图一致，通道也没有断的。</div>`;
+
+  return `
+    <div class="cb-bar">
+      <span class="cb-dot ${peerOk ? "ok" : ""}"></span>
+      <b>${peerOk ? esc(peer.name) : "未接入对端"}</b>
+      ${peerOk ? `<span class="cb-mono-inline">v${esc(peer.version || "?")}</span>` : ""}
+      ${peerOk && (peer.drivers || []).length ? `<span class="chip on">接口可达</span>` : ""}
+      <span class="cb-bar-act"><button class="cb-mini" id="cb-probe">重新探测</button></span>
+    </div>
+
+    <div class="cb-sum">
+      <div><i class="n ${issues.length ? "warn" : "ok"}">${issues.length}</i><span>待处理</span></div>
+      <div><i class="n ${badFlows.length ? "warn" : "ok"}">${badFlows.length}</i><span>未就绪通道</span></div>
+      <div><i class="n ${badItems.length ? "warn" : "ok"}">${badItems.length}</i><span>需核对的职责</span></div>
+    </div>
+
+    <h2 class="sec">问题清单</h2>
+    ${issueList}
+
+    <h2 class="sec">通道状态</h2>
+    <table class="cb-ledger">
+      <thead><tr><th>通道</th><th style="width:120px">状态</th><th>说明</th></tr></thead>
+      <tbody>${flows
+        .map(
+          (f) => `<tr>
+            <td><div class="cb-lg-name">${esc(f.from)} → ${esc(f.to)}</div></td>
+            <td><span class="cb-state ${f.ok ? "ok" : "dim"}">${f.ok ? "✓ 通" : "× 断"}</span></td>
+            <td class="cb-lg-ev">${esc(f.note || "")}</td>
+          </tr>`
+        )
+        .join("")}</tbody>
+    </table>
+
+    <h2 class="sec">职责速查</h2>
+    <table class="cb-ledger">
+      <tbody>${items
+        .map(
+          (row) => `<tr>
+            <td style="width:30%"><div class="cb-lg-name">${esc(row.title)}</div></td>
+            <td style="width:34%">${collabSeg(row, true)}</td>
+            <td>${collabStateBadge(row.state)}</td>
+          </tr>`
+        )
+        .join("")}</tbody>
+    </table>
+    <div class="cb-tip">通道的「通」是配置与接口层面的就绪判断，不代表消息刚刚真的流过。要确认实际动作，看聊天记录。</div>`;
+}
+
+/* ---------------- 视图 4：融合版（三层卡片） ----------------
+   一级（有阴影）：横幅 / 情绪 / 数据流 —— 要看的东西
+   二级（只有边框）：数据条 / 功能归属账页 —— 要扫的密度信息
+   三级（无边框）：一键方案 / 改动记录 —— 操作和留痕
+   --------------------------------------------------------------- */
+function collabViewBlend(data) {
+  const peer = data.peer || {};
+  const emo = data.emotion || {};
+  const items = data.items || [];
+  const flows = data.flows || [];
+  const issues = data.issues || [];
+  const stats = data.stats || {};
+  const fishStats = stats.fish || {};
+  const presets = data.presets || [];
+  const snapshots = data.snapshots || [];
+  const peerOk = !!peer.present;
+  const canEmotion = peerOk && !!emo.mode;
+  const okCount = items.filter((i) => i.state === "ok").length;
+  const authorityMap = {};
+  items.forEach((it) => { authorityMap[it.key] = it.authority; });
+
+  /* 概览条改成概览页那套 nj-stat 卡片：彩色圆点 + 大数字 + 迷你曲线 + 趋势说明。
+     和概览页一样，四个卡共用同一条曲线当视觉锚点（那条线是近 7 天开口序列）。 */
+  const openSeries = (stats.proactive_daily || []).map((d) => Number(d.count) || 0);
+  const openTotal = openSeries.reduce((a, b) => a + b, 0);
+  const sparkOf = (series) =>
+    typeof njSpark === "function" && series && series.length ? njSpark(series) : "";
+
+  const statCell = (tone, label, num, unit, trend) => {
+    const has = num !== undefined && num !== null && num !== "";
+    return `<div class="nj-stat${tone ? " " + tone : ""}">
+      <div class="nj-stat-label"><i></i>${esc(label)}</div>
+      <div class="nj-stat-row"><b>${has ? esc(num) : "—"}</b><small>${esc(unit || "")}</small></div>
+      ${sparkOf(openSeries)}
+      <div class="nj-stat-trend">${esc(trend || "")}</div>
+    </div>`;
+  };
+
+  const rows = items
+    .map(
+      (row) => `<div class="cb-bl-row${collabTone(row.authority)}${row.state === "ok" ? "" : " is-warn"}">
+        <div>
+          <div class="cb-bl-title">${esc(row.title)}<span>${esc(row.desc)}</span></div>
+          ${collabSeg(row, true)}
+        </div>
+        <div class="cb-bl-side">
+          ${collabStateBadge(row.state)}
+          <div class="cb-bl-facts">${(row.facts || []).map((f) => esc(f)).join(" · ")}</div>
+          ${(row.issues || []).map((i) => `<div class="cb-lg-issue">${esc(i.text)}</div>`).join("")}
+        </div>
+      </div>`
+    )
+    .join("");
+
+  const lastPro = stats.proactive_last;
+  const pairs = Object.entries(emo.drives || {})
+    .filter(([, v]) => typeof v === "number")
+    .sort((a, b) => b[1] - a[1]);
+  const top = pairs[0], low = pairs[pairs.length - 1];
+  const cn = (k) => COLLAB_DRIVE_CN[k] || k;
+
+  return `
+    <div class="cb-lv1 cb-banner">
+      <span class="cb-dot ${peerOk ? "ok" : ""}"></span>
+      <b>${peerOk ? esc(peer.name) : "未接入对端"}</b>
+      ${peerOk ? `<span class="cb-mono-inline">v${esc(peer.version || "?")}</span>` : ""}
+      ${peerOk && (peer.drivers || []).length ? `<span class="chip on">情绪接口可达</span>` : ""}
+      ${peerOk && peer.config ? `<span class="chip">配置可读</span>` : ""}
+      ${!peerOk ? `<span class="chip">从绫独立运行</span>` : ""}
+      <span class="cb-banner-acts">
+        <button class="cb-banner-btn" id="cb-probe">重新探测</button>
+        <button class="cb-banner-btn" id="cb-go-proactive">主动记录</button>
+        <button class="cb-banner-btn" id="cb-go-tools">工具</button>
+      </span>
+    </div>
+
+    <h2 class="sec">概览</h2>
+    <div class="nj-strip">
+      ${statCell("", "长期记忆", stats.memory_atoms, "条", "她说过的、被记住的")}
+      ${statCell("gold", "归档消息", stats.archive_msgs, "条", "所有会话的原始记录")}
+      ${statCell("rose", "24 小时开口", stats.proactive_24h, "次", `7 天共 ${openTotal} 次`)}
+      ${statCell("violet", "可用工具", stats.tools, "项", "已注册的能力")}
+    </div>
+
+    <h2 class="sec">此刻的情绪</h2>
+    <div class="cb-lv1 cb-mood">
+      <div class="cb-mood-left">${collabRadar(emo.drives)}</div>
+      <div class="cb-mood-right">
+        <div>
+          <div class="cb-mood-title">${canEmotion ? esc(emo.mode_cn || emo.mode) : "—"}</div>
+          <div class="chips" style="margin-top:8px">
+            ${canEmotion ? `<span class="chip">责怪 ${esc(Math.round(Number(emo.blame) || 0))}</span>` : ""}
+            ${top ? `<span class="chip">${esc(cn(top[0]))} ${Math.round(top[1])} 最高</span>` : ""}
+            ${emo.tired ? `<span class="chip off">疲惫偏高</span>` : ""}
+            ${emo.should_be_quiet ? `<span class="chip off">不想说话</span>` : ""}
+          </div>
+        </div>
+        ${
+          top && low
+            ? `<div class="cb-mood-mini">
+                 <div><span class="k">最明显</span><b>${esc(cn(top[0]))} ${Math.round(top[1])}</b></div>
+                 <div><span class="k">最平静</span><b>${esc(cn(low[0]))} ${Math.round(low[1])}</b></div>
+               </div>`
+            : ""
+        }
+        <div class="cb-mood-kv"><span class="k">最近一次主动</span>
+          <span class="v">${
+            lastPro && lastPro.ago
+              ? `<span class="cb-mono-inline">${esc(lastPro.ago)}</span> · ${esc(lastPro.text || "")}`
+              : "还没有记录"
+          }</span></div>
+        ${
+          fishStats.thoughts && fishStats.thoughts.length
+            ? `<div class="cb-mood-kv"><span class="k">她心里惦记着</span>
+                 <span class="v">${fishStats.thoughts.map((t) => esc(t)).join(" · ")}</span></div>`
+            : ""
+        }
+      </div>
+    </div>
+
+    <h2 class="sec">功能归属 <span class="cb-count">${okCount}/${items.length} 一致</span></h2>
+    <div class="cb-lv2 cb-bl">${rows}</div>
+
+    <h2 class="sec">交接通道</h2>
+    <div class="cb-lv1 cb-fm-wrap">${collabFlowMapInner(flows)}</div>
+
+    ${issues.length ? `<h2 class="sec">需要处理 <span class="cb-count">${issues.length}</span></h2>
+      ${issues.map((i) => `<div class="cb-item is-warn">
+        <div class="cb-item-head"><h3>${esc(i.title || "")}</h3>
+          <span class="badge ${i.level === "high" ? "warn" : "off"}">${
+            i.level === "high" ? "要紧" : i.level === "mid" ? "建议处理" : "可选"
+          }</span></div>
+        <div class="cb-facts" style="border-top:0;padding-top:0">${esc(i.text)}</div>
+      </div>`).join("")}` : ""}
+
+    ${presets.length ? `<h2 class="sec">一键方案</h2><div class="cb-presets">
+      ${presets
+        .map((pr) => {
+          const same = Object.keys(pr.items || {}).every((k) => authorityMap[k] === pr.items[k]);
+          return `<button class="cb-preset${same ? " is-current" : ""}" data-cb-preset="${esc(pr.key)}">
+            <b>${esc(pr.label)}${same ? " · 当前" : ""}</b><span>${esc(pr.desc)}</span></button>`;
+        })
+        .join("")}
+    </div>` : ""}
+
+    ${collabSnapTable(snapshots)}`;
+}
+
+/* 改动记录表（三个视图共用） */
+/* 改动记录：借记忆时间轴那套——按天分组、一天一组、每条一张小事件卡。
+   原来是一张平表格，"21:13 21:13 21:14" 三行连着，看不出哪天发生了什么。 */
+const COLLAB_REASON_CN = {
+  proactive: "主动开口", proactivity: "主动开口", sleep: "作息睡眠",
+  state_line: "状态自述", memory: "长期记忆", expression: "表达分流",
+  tools: "工具能力", preset: "一键方案",
+};
+const COLLAB_VALUE_CN = { fish: "鱼的心", congling: "从绫", off: "关闭", on: "开启" };
+
+function collabReasonText(reason) {
+  const raw = String(reason || "");
+  const m = raw.match(/^([\w.-]+)=(.+)$/);
+  if (!m) return raw;
+  const [, key, value] = m;
+  const k = COLLAB_REASON_CN[key] || key;
+  const v = COLLAB_VALUE_CN[value] || value;
+  return `${k} → ${v}`;
+}
+
+function collabDayLabel(ts) {
+  if (!ts) return "更早";
+  const d = new Date(ts * 1000);
+  const now = new Date();
+  const sameDay = d.toDateString() === now.toDateString();
+  const yest = new Date(now.getTime() - 86400000);
+  if (sameDay) return "今天";
+  if (d.toDateString() === yest.toDateString()) return "昨天";
+  return `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
+}
+
+function collabClock(ts) {
+  if (!ts) return "";
+  const d = new Date(ts * 1000);
+  const p = (x) => String(x).padStart(2, "0");
+  return `${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+function collabSnapTable(snapshots) {
+  const list = snapshots || [];
+  if (!list.length) {
+    return `<h2 class="sec">改动记录</h2>
+      <div class="empty">还没有改动记录。第一次切换归属时会自动存一份。</div>`;
+  }
+
+  /* 按天分组，同一天归到一个 .cb-tl-group 里 */
+  const groups = [];
+  const index = {};
+  list.forEach((snap) => {
+    const ts = Number(snap.at || 0);
+    const d = ts ? new Date(ts * 1000) : new Date(0);
+    const key = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+    if (!index[key]) {
+      index[key] = { key, ts, rows: [] };
+      groups.push(index[key]);
+    }
+    index[key].rows.push(snap);
+  });
+  groups.sort((a, b) => b.ts - a.ts);
+
+  return `<h2 class="sec">改动记录 <span class="cb-count">${list.length}</span></h2>
+    ${groups
+      .map(
+        (g) => `<div class="cb-tl-group">
+          <div class="cb-tl-date">
+            <b>${esc(collabDayLabel(g.ts))}</b>
+            <span>${g.rows.length} 次改动</span>
+          </div>
+          ${g.rows
+            .map(
+              (snap) => `<article class="cb-ev">
+                <div class="cb-ev-head">
+                  <span class="cb-ev-dot"></span>
+                  <span class="cb-ev-time">${esc(collabClock(snap.at) || snap.time_text || "")}</span>
+                  <button class="cb-mini" data-cb-restore="${esc(snap.id)}">回滚</button>
+                </div>
+                <p>${esc(collabReasonText(snap.reason))}</p>
+              </article>`
+            )
+            .join("")}
+        </div>`
+      )
+      .join("")}
+    <div class="cb-tip">回滚会把两边配置整份还原到那一刻，只留最近 20 份。</div>`;
+}
+
+/* ---------------- 统一外壳 + 事件 ---------------- */
+async function renderCollab() {
+  if (typeof njShell === "function") {
+    try {
+      njShell();
+      njTitle("14");
+    } catch (err) {}
+  }
+  const data = await get("collab/state").catch(() => null);
+  if (!data) {
+    view.innerHTML = `${collabStyle()}<div class="cb-page">
+      ${collabSwitcher(collabMode())}
+      <div class="empty">协作状态没取到，稍后重试</div>
+    </div>`;
+    return;
+  }
+
+  /* 现在只用融合版。其余三个视图（账页 / 双栏 / 诊断）的代码留着没删，
+     想再对比时把下面这行换成原来的 builders 分发、并把切换条加回来即可。 */
+  const mode = "blend";
+  let body = "";
+  try {
+    body = collabViewBlend(data);
+  } catch (err) {
+    body = `<div class="empty">渲染失败：${esc(err.message)}</div>`;
+  }
+
+  view.innerHTML = `${collabStyle()}
+    <div class="cb-page">
+      ${body}
+    </div>
+  `;
+
+  bindCollabEvents(data, mode);
+}
+
+function bindCollabEvents(data, mode) {
+  /* 视图切换走内联 onclick="collabSwitch(...)"，
+     不在这里再绑一遍，否则会和内联 onclick 互相覆盖。 */
+
+  const probeBtn = document.getElementById("cb-probe");
+  if (probeBtn) {
+    probeBtn.onclick = async () => {
+      probeBtn.disabled = true;
+      const old = probeBtn.textContent;
+      probeBtn.textContent = "探测中…";
+      try {
+        await post("collab/probe");
+        await renderCollab();
+      } catch (err) {
+        askToast(err.message || "探测失败", "err");
+        probeBtn.disabled = false;
+        probeBtn.textContent = old;
+      }
+    };
+  }
+  const goPro = document.getElementById("cb-go-proactive");
+  if (goPro) goPro.onclick = () => setView("behavior", "proactive");
+  const goTools = document.getElementById("cb-go-tools");
+  if (goTools) goTools.onclick = () => setView("tools");
+
+  const items = data.items || [];
+  const presets = data.presets || [];
+
+  /* 切换归属 */
+  view.querySelectorAll("[data-cb-value]").forEach((btn) => {
+    btn.onclick = async () => {
+      const key = btn.dataset.cbKey;
+      const value = btn.dataset.cbValue;
+      const label = btn.dataset.cbLabel || value;
+      const row = items.find((it) => it.key === key) || {};
+      if (row.authority === value) return;
+      const yes = await askConfirm(
+        `把「${row.title || key}」交给「${label}」？两边的配置会一起改，改之前自动存一份快照。`,
+        { ok: "就这样", cancel: "算了" }
+      );
+      if (!yes) return;
+      btn.disabled = true;
+      try {
+        const res = await post("collab/authority", { key, value });
+        const failed = (res.written || []).filter((w) => !w.ok);
+        if (failed.length) {
+          askToast(`有 ${failed.length} 处没写进去：${failed.map((f) => f.path).join("、")}`, "err");
+        } else {
+          askToast("改好了", "ok");
+        }
+        await renderCollab();
+      } catch (err) {
+        askToast(err.message || "没改成", "err");
+        btn.disabled = false;
+      }
+    };
+  });
+
+  /* 一键方案 */
+  view.querySelectorAll("[data-cb-preset]").forEach((btn) => {
+    btn.onclick = async () => {
+      const key = btn.dataset.cbPreset;
+      const pr = presets.find((p) => p.key === key) || {};
+      const yes = await askConfirm(
+        `应用「${pr.label || key}」？会一次改掉好几项配置，改之前存一份快照。`,
+        { ok: "应用", cancel: "算了" }
+      );
+      if (!yes) return;
+      btn.disabled = true;
+      try {
+        const res = await post("collab/preset", { name: key });
+        const bad = (res.results || []).filter((r) => !r.ok);
+        if (bad.length) askToast(`${bad.length} 项没改成：${bad.map((b) => b.key).join("、")}`, "err");
+        else askToast("方案已应用", "ok");
+        await renderCollab();
+      } catch (err) {
+        askToast(err.message || "没应用上", "err");
+        btn.disabled = false;
+      }
+    };
+  });
+
+  /* 回滚 */
+  view.querySelectorAll("[data-cb-restore]").forEach((btn) => {
+    btn.onclick = async () => {
+      const id = btn.dataset.cbRestore;
+      const yes = await askConfirm(
+        "把两边配置整份还原到这份快照？当前状态会被覆盖（覆盖前不再另存）。",
+        { ok: "还原", cancel: "算了" }
+      );
+      if (!yes) return;
+      btn.disabled = true;
+      try {
+        await post("collab/restore", { id });
+        askToast("已还原", "ok");
+        await renderCollab();
+      } catch (err) {
+        askToast(err.message || "还原失败", "err");
+        btn.disabled = false;
+      }
+    };
+  });
+}
+
+/* ---------------- 群管 ----------------
+   禁言 / 撤回 / 进群欢迎三个功能，原先是独立插件，现在从绫原生自带。
+   这里主要管「进群欢迎」，因为它支持每个群单独配置——那是搬到从绫之后才有的能力。
+   禁言和撤回在聊天里用，页面只做说明和一个自检清单。 */
+function collabAdminTone() {
+  return "cb-admin";
+}
+
+async function renderAdmin() {
+  if (typeof njShell === "function") {
+    try {
+      njShell();
+      njTitle("14");
+    } catch (err) {}
+  }
+  const data = await get("admin/overview").catch(() => null);
+  if (!data) {
+    view.innerHTML = `${collabStyle()}<div class="cb-page"><div class="empty">群管状态没取到，稍后重试</div></div>`;
+    return;
+  }
+
+  const feats = data.features || [];
+  const welcome = data.welcome || {};
+  const groups = data.groups || [];
+
+  view.innerHTML = `${collabStyle()}
+  <style>
+    .cb-adm-feats{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}
+    .cb-adm-feat{background:var(--panel);border:1px solid var(--line);border-radius:var(--cb-r2);
+      padding:14px 16px;display:flex;flex-direction:column;gap:6px}
+    .cb-adm-feat h3{margin:0;font-size:14px;color:var(--ink);display:flex;align-items:center;gap:7px}
+    .cb-adm-feat p{margin:0;font-size:12px;color:var(--ink-soft);line-height:1.6}
+    .cb-adm-feat code{font-family:var(--v6-mono);font-size:11px;color:var(--accent);
+      background:var(--accent-soft);padding:1px 6px;border-radius:4px}
+    .cb-adm-native{font-size:10.5px;color:var(--accent);border:1px solid var(--accent-line);
+      border-radius:999px;padding:0 7px;margin-left:auto}
+
+    .cb-adm-global{background:var(--panel);border:1px solid var(--line);border-radius:var(--cb-r2);
+      padding:16px 18px;display:flex;flex-direction:column;gap:11px}
+    .cb-adm-global textarea{width:100%;min-height:88px;resize:vertical;font:inherit;font-size:13px;
+      line-height:1.7;padding:10px 12px;border-radius:8px;border:1px solid var(--line);
+      background:var(--bg-soft);color:var(--ink)}
+    .cb-adm-global textarea:focus{outline:none;border-color:var(--accent)}
+    .cb-adm-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+    .cb-adm-row label{display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--ink-soft);cursor:pointer}
+    .cb-adm-hint{font-size:11.5px;color:var(--ink-faint);line-height:1.6}
+    .cb-adm-hint code{font-family:var(--v6-mono);color:var(--accent)}
+
+    table.cb-adm-table{width:100%;border-collapse:collapse;background:var(--panel);
+      border:1px solid var(--line);border-radius:var(--cb-r2);overflow:hidden}
+    table.cb-adm-table th{text-align:left;font-size:11.5px;font-weight:600;color:var(--ink-faint);
+      letter-spacing:.06em;background:var(--bg-soft);padding:9px 13px;border-bottom:1px solid var(--line)}
+    table.cb-adm-table td{padding:11px 13px;border-bottom:1px solid var(--line-soft);
+      font-size:13px;color:var(--ink-soft);vertical-align:top}
+    table.cb-adm-table tr:last-child td{border-bottom:0}
+    table.cb-adm-table tr:hover td{background:var(--accent-soft)}
+    .cb-adm-gid{font-family:var(--v6-mono);font-size:12.5px;color:var(--ink)}
+    .cb-adm-tag{font-size:10.5px;padding:1px 7px;border-radius:999px;white-space:nowrap}
+    .cb-adm-tag.own{color:var(--accent);border:1px solid var(--accent-line);background:var(--accent-soft)}
+    .cb-adm-tag.inherit{color:var(--ink-faint);border:1px solid var(--line)}
+    .cb-adm-edit{display:flex;flex-direction:column;gap:8px;padding:4px 0 2px}
+    .cb-adm-edit textarea{width:100%;min-height:76px;resize:vertical;font:inherit;font-size:12.5px;
+      line-height:1.6;padding:9px 11px;border-radius:7px;border:1px solid var(--line);
+      background:var(--bg-soft);color:var(--ink)}
+    .cb-adm-preview{font-size:12px;color:var(--ink-soft);background:var(--bg-soft);
+      border-left:2px solid var(--accent);border-radius:0 6px 6px 0;padding:8px 11px;
+      white-space:pre-wrap;line-height:1.6}
+  </style>
+  <div class="cb-page">
+    <div class="cb-lv1 cb-banner">
+      <span class="cb-dot ok"></span><b>群管</b>
+      <span class="cb-mono-inline">原生自带</span>
+      <span class="chip on">${feats.length} 项</span>
+      <span class="cb-banner-acts">
+        <button class="cb-banner-btn" id="cb-adm-refresh">刷新</button>
+        <button class="cb-banner-btn" id="cb-adm-go-collab">分工总览</button>
+      </span>
+    </div>
+
+    <h2 class="sec">功能</h2>
+    <div class="cb-adm-feats">
+      ${feats
+        .map(
+          (f) => `<div class="cb-adm-feat">
+            <h3>${esc(f.title)}${f.native ? '<span class="cb-adm-native">原生</span>' : ""}</h3>
+            <p>${esc(f.desc)}</p>
+            <p>${(f.commands || []).map((c) => `<code>${esc(c)}</code>`).join(" ")}
+               ${f.tool ? `<code>${esc(f.tool)}</code>` : ""}</p>
+          </div>`
+        )
+        .join("")}
+    </div>
+    <div class="cb-tip">
+      上面这些都在从绫里，不用另外装插件，也不会重复响应。
+    </div>
+
+
+
+    <h2 class="sec">进群欢迎 <span class="cb-count">默认 + ${welcome.groups_overridden || 0} 个群自定义</span></h2>
+    <div class="cb-adm-global">
+      <div class="cb-adm-row">
+        <label><input type="checkbox" id="cb-wel-enabled" ${welcome.enabled ? "checked" : ""}> 开启进群欢迎</label>
+        <label><input type="checkbox" id="cb-wel-image" ${welcome.image ? "checked" : ""}> 同时发欢迎卡片</label>
+      </div>
+      <div>
+        <div class="cb-adm-hint" style="margin-bottom:6px">默认欢迎语（没单独配过的群都用这段）</div>
+        <textarea id="cb-wel-text" placeholder="留空就用内置那段">${esc(welcome.default_text || "")}</textarea>
+      </div>
+      <div class="cb-adm-hint">
+        <code>{nickname}</code> 会替换成新成员的群昵称。下面每个群可以单独覆盖。
+      </div>
+      <div class="cb-adm-row">
+        <button class="cb-mini" id="cb-wel-save">保存默认</button>
+        <span class="cb-adm-hint" id="cb-wel-msg"></span>
+      </div>
+    </div>
+
+    <h2 class="sec">按群配置 <span class="cb-count">${groups.length} 个群</span></h2>
+    ${
+      groups.length
+        ? `<table class="cb-adm-table">
+            <thead><tr><th style="width:150px">群号</th><th style="width:80px">消息</th>
+              <th style="width:110px">状态</th><th>欢迎语</th><th style="width:78px"></th></tr></thead>
+            <tbody>${groups
+              .map(
+                (g) => `<tr data-gid="${esc(g.group_id)}">
+                  <td class="cb-adm-gid">${esc(g.group_id)}</td>
+                  <td>${esc(g.messages)}</td>
+                  <td>${
+                    g.overridden
+                      ? '<span class="cb-adm-tag own">单独配置</span>'
+                      : '<span class="cb-adm-tag inherit">跟随默认</span>'
+                  }</td>
+                  <td class="cb-adm-rowtext" style="font-size:12px;color:var(--ink-faint);
+                    max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                    ${esc((g.text || "").split("\n")[0].slice(0, 40))}</td>
+                  <td style="text-align:right">
+                    <button class="cb-mini" data-adm-edit="${esc(g.group_id)}">改</button>
+                  </td>
+                </tr>`
+              )
+              .join("")}</tbody>
+          </table>`
+        : `<div class="cb-lv2" style="padding:16px;font-size:13px;color:var(--ink-soft)">
+             还没有群聊记录，等有人在群里说话就会出现。
+           </div>`
+    }
+  </div>
+  `;
+
+  /* ---------------- 事件 ---------------- */
+  const refresh = document.getElementById("cb-adm-refresh");
+  if (refresh) refresh.onclick = () => renderAdmin();
+  const goCollab = document.getElementById("cb-adm-go-collab");
+  if (goCollab) goCollab.onclick = () => setSub("board");
+
+  const msg = document.getElementById("cb-wel-msg");
+  const saveBtn = document.getElementById("cb-wel-save");
+  if (saveBtn) {
+    saveBtn.onclick = async () => {
+      const text = (document.getElementById("cb-wel-text") || {}).value || "";
+      const enabled = !!(document.getElementById("cb-wel-enabled") || {}).checked;
+      const image = !!(document.getElementById("cb-wel-image") || {}).checked;
+      saveBtn.disabled = true;
+      if (msg) msg.textContent = "保存中…";
+      try {
+        // 全局默认存在配置里，这里连带写进插件配置
+        await post("settings/save", {
+          changes: {
+            "admin.welcome_text": text,
+            "admin.welcome_enabled": enabled,
+            "admin.welcome_image": image,
+          },
+        });
+        if (msg) msg.textContent = "已保存";
+        askToast("默认欢迎语已保存", "ok");
+      } catch (err) {
+        if (msg) msg.textContent = "";
+        askToast(err.message || "没存上", "err");
+      } finally {
+        saveBtn.disabled = false;
+      }
+    };
+  }
+
+  view.querySelectorAll("[data-adm-edit]").forEach((btn) => {
+    btn.onclick = () => openAdminEdit(btn.dataset.admEdit, groups, btn);
+  });
+}
+
+/* 把一个群展开成可编辑行 */
+function openAdminEdit(gid, groups, triggerBtn) {
+  const row = view.querySelector(`tr[data-gid="${gid}"]`);
+  if (!row) return;
+  if (row.nextElementSibling && row.nextElementSibling.classList.contains("cb-adm-editrow")) {
+    row.nextElementSibling.remove();
+    return;
+  }
+  const g = (groups || []).find((x) => x.group_id === gid) || {};
+  const tr = document.createElement("tr");
+  tr.className = "cb-adm-editrow";
+  tr.innerHTML = `<td colspan="5">
+    <div class="cb-adm-edit">
+      <textarea data-adm-text placeholder="留空 = 跟随默认欢迎语">${esc(g.overridden ? g.text || "" : "")}</textarea>
+      <div class="cb-adm-row">
+        <label><input type="checkbox" data-adm-img ${g.image ? "checked" : ""}> 发欢迎卡片</label>
+        <label><input type="checkbox" data-adm-en ${g.enabled ? "checked" : ""}> 这个群欢迎</label>
+        <button class="cb-mini" data-adm-save>保存</button>
+        <button class="cb-mini" data-adm-reset>恢复默认</button>
+        <button class="cb-mini" data-adm-preview>预览</button>
+      </div>
+      <div class="cb-adm-preview" data-adm-out style="display:none"></div>
+    </div>
+  </td>`;
+  row.after(tr);
+
+  const ta = tr.querySelector("[data-adm-text]");
+  const out = tr.querySelector("[data-adm-out]");
+  const img = tr.querySelector("[data-adm-img]");
+  const en = tr.querySelector("[data-adm-en]");
+
+  tr.querySelector("[data-adm-preview]").onclick = async () => {
+    try {
+      const res = await post("admin/welcome/preview", { group_id: gid, text: ta.value });
+      out.style.display = "";
+      out.textContent = `［${res.source}］\n${res.rendered}`;
+    } catch (err) {
+      askToast(err.message || "预览失败", "err");
+    }
+  };
+
+  tr.querySelector("[data-adm-save]").onclick = async () => {
+    const text = ta.value.trim();
+    try {
+      if (!text) {
+        await post("admin/welcome/reset", { group_id: gid });
+        askToast("这个群已改回跟随默认", "ok");
+      } else {
+        await post("admin/welcome/save", {
+          group_id: gid, text, image: img.checked, enabled: en.checked,
+        });
+        askToast("这个群的欢迎语已保存", "ok");
+      }
+      renderAdmin();
+    } catch (err) {
+      askToast(err.message || "没存上", "err");
+    }
+  };
+
+  tr.querySelector("[data-adm-reset]").onclick = async () => {
+    const yes = await askConfirm("把这个群的欢迎语改回跟随默认？", { ok: "改回", cancel: "算了" });
+    if (!yes) return;
+    try {
+      await post("admin/welcome/reset", { group_id: gid });
+      askToast("已改回跟随默认", "ok");
+      renderAdmin();
+    } catch (err) {
+      askToast(err.message || "没清掉", "err");
+    }
+  };
+}
+
+/* ---------------- 协作 · 外部插件 ----------------
+   回答的是"本插件到底和哪些外部插件打过交道、怎么共处的"。
+   三态区分是关键：运行中 / 装了但禁用 / 没装——这三种情况下一步动作完全不同，
+   都笼统显示成"未生效"的话，用户根本不知道该去装、去启用、还是去查日志。 */
+const COLLAB_LEVEL = {
+  protocol: { cls: "on", text: "双向协议" },
+  yield: { cls: "", text: "让位" },
+  capability: { cls: "", text: "能力借用" },
+  external: { cls: "", text: "托管" },
+};
+const COLLAB_PEER_STATUS = {
+  running: { cls: "on", text: "运行中" },
+  loaded: { cls: "", text: "已加载" },
+  disabled: { cls: "", text: "已禁用" },
+  absent: { cls: "", text: "未安装" },
+};
+
+function collabPeerCard(row) {
+  const lvl = row.external
+    ? { cls: "", text: row.level_cn || "托管" }
+    : (COLLAB_LEVEL[row.level] || COLLAB_LEVEL.yield);
+  const st = COLLAB_PEER_STATUS[row.status] || COLLAB_PEER_STATUS.absent;
+  const live = row.status === "running";
+  return `<div class="cb-item${live ? "" : " is-mute"}">
+    <div class="cb-item-head">
+      <h3>${esc(row.name)}</h3>
+      <span class="badge ${lvl.cls}">${esc(lvl.text)}</span>
+      <span class="cb-state ${live ? "ok" : "dim"}">${esc(st.text)}</span>
+    </div>
+    <div class="cb-facts" style="border-top:0;padding-top:0">${esc(row.desc)}</div>
+    ${
+      live && (row.yielding || []).length
+        ? `<div class="chips">
+             ${row.yielding.map((y) => `<span class="chip off">让位 · ${esc(y)}</span>`).join("")}
+           </div>`
+        : ""
+    }
+    ${
+      row.external && row.note
+        ? `<div class="cb-facts" style="border-top:0;padding-top:0;color:var(--ink-faint)">${esc(
+            row.note
+          )}</div>`
+        : ""
+    }
+    ${
+      (row.gives || []).length || (row.takes || []).length
+        ? `<div class="cb-facts">
+             ${
+               (row.gives || []).length
+                 ? `<div>它提供：${row.gives.map((g) => esc(g)).join("、")}</div>`
+                 : ""
+             }
+             ${
+               (row.takes || []).length
+                 ? `<div>本插件让出：${row.takes.map((t) => esc(t)).join("、")}</div>`
+                 : ""
+             }
+           </div>`
+        : ""
+    }
+  </div>`;
+}
+
+async function renderCollabPeers() {
+  if (typeof njShell === "function") {
+    try {
+      njShell();
+      njTitle("14");
+    } catch (err) {}
+  }
+  const data = await get("collab/state").catch(() => null);
+  if (!data) {
+    view.innerHTML = `${collabStyle()}<div class="empty">读取失败，稍后重试</div>`;
+    return;
+  }
+  const absorbed = data.absorbed || [];
+  // 托管的那几个（点歌 / 两个用量统计）状态在群管接口里，这里多问一次，
+  // 然后**并进同一份列表**按扫描到的状态归位——它们不该单开一段。
+  const ov = await get("admin/overview").catch(() => null);
+  const exts = (ov && ov.extensions) || [];
+  const peers = (data.peers || []).concat(
+    exts.map((e) => ({
+      key: e.key,
+      name: e.title,
+      level: "external",
+      level_cn: e.kind || "托管",
+      desc: e.desc,
+      gives: [],
+      takes: [],
+      tags: [],
+      yielding: [],
+      status: e.status,
+      status_cn: e.status_cn,
+      note: e.note || "",
+      external: true,
+    }))
+  );
+  const running = peers.filter((p) => p.status === "running");
+  const idle = peers.filter((p) => p.status === "disabled" || p.status === "loaded");
+  const absent = peers.filter((p) => p.status === "absent");
+
+  const stat = (num, label) =>
+    `<div class="stat"><div class="num">${esc(num)}</div><div class="lbl">${esc(label)}</div></div>`;
+
+  view.innerHTML = `${collabStyle()}
+    <div class="cb-page">
+    <div class="group-banner">
+      <div class="group-banner-main">
+        <span class="group-banner-label">外部插件</span>
+        <span class="group-banner-num">${peers.length}</span>
+        <span class="group-banner-desc">本插件认识并能共处的插件，一共这么些</span>
+      </div>
+      <div class="cb-hero-acts">
+        <button class="group-banner-btn" id="cb-go-board">回到分工总览</button>
+      </div>
+    </div>
+
+    <div class="grid-stats">
+      ${stat(running.length, "正在生效")}
+      ${stat(absorbed.length, "已并入从绫")}
+      ${stat(idle.length, "装了但没跑")}
+      ${stat(absent.length, "未安装")}
+    </div>
+
+    <h2 class="sec">正在生效 <span class="cb-count">${running.length}</span></h2>
+    ${
+      running.length
+        ? `<div class="cb-items">${running.map(collabPeerCard).join("")}</div>`
+        : `<div class="empty">当前没有任何外部插件在配合。所有功能由从绫独担。</div>`
+    }
+
+    ${
+      absorbed.length
+        ? `<h2 class="sec">已并入从绫 <span class="cb-count">${absorbed.length}</span></h2>
+           <div class="cb-tip" style="margin-top:-4px;margin-bottom:12px">
+             这几个原来都是独立插件，功能已经搬进从绫本体。原插件应当保持停用——
+             如果哪一项显示「还开着」，说明两边会同时响应同一条命令，得去插件页关掉。
+           </div>
+           <div class="cb-items">
+             ${absorbed
+               .map(
+                 (a) => `<div class="cb-item${a.state === "conflict" ? " is-warn" : " is-mute"}">
+                   <div class="cb-item-head">
+                     <h3>${esc(a.title)}</h3>
+                     <span class="badge ${a.state === "conflict" ? "warn" : "on"}">${esc(a.where)}</span>
+                     <span class="cb-state ${a.state === "conflict" ? "warn" : "ok"}">${
+                       a.state === "conflict" ? "!" : "✓"
+                     } ${esc(a.state_cn)}</span>
+                   </div>
+                   <div class="cb-facts" style="border-top:0;padding-top:0">${esc(a.desc)}</div>
+                   ${
+                     (a.commands || []).length
+                       ? `<div class="chips">${a.commands
+                           .map((c) => `<span class="chip mono">${esc(c)}</span>`)
+                           .join("")}</div>`
+                       : ""
+                   }
+                 </div>`
+               )
+               .join("")}
+           </div>`
+        : ""
+    }
+
+    ${
+      idle.length
+        ? `<h2 class="sec">装了但没跑 <span class="cb-count">${idle.length}</span></h2>
+           <div class="cb-tip" style="margin-top:-4px;margin-bottom:12px">
+             这些插件在本机装好了，但当前是禁用状态。重新启用后，从绫会自动探测到并按上面的方式共处，不需要另外配置。
+           </div>
+           <div class="cb-items">${idle.map(collabPeerCard).join("")}</div>`
+        : ""
+    }
+
+    ${
+      absent.length
+        ? `<h2 class="sec">未安装 <span class="cb-count">${absent.length}</span></h2>
+           <div class="cb-items">${absent.map(collabPeerCard).join("")}</div>`
+        : ""
+    }
+
+    </div>
+  `;
+
+  const back = document.getElementById("cb-go-board");
+  if (back) back.onclick = () => setSub("board");
+}
+
 async function renderStarMap() {
   const port = 6186;
   const state = await get("page/star-map/state").catch(() => null);
@@ -1207,17 +2984,20 @@ async function renderNight() {
 /* ------------------------------------------------------------------ 路由 */
 const VIEWS = {
   overview: { title: "概览", render: renderOverview },
-  changelog: { title: "更新日志", render: renderChangelog },
+  changelog: { title: "更新", render: () => renderChangelog() },
   persona: { title: "人格", render: renderPersona },
   behavior: { title: "行为", render: renderBehavior },
   memory: { title: "记忆", render: renderMemory },
-  starmap: { title: "记忆星图", render: renderStarMap },
+  people: { title: "人物", render: renderPeople },
+  
   night: { title: "长夜", render: renderNight },
   diary: { title: "日记", render: renderDiary },
   tools: { title: "工具", render: renderTools },
   qq: { title: "QQ", render: renderQQ },
-  settings: { title: "设置总览", render: renderSettingsAll },
-  settingsRead: { title: "设置快照", render: renderSettingsRead },
+  
+  settings: { title: "设置", render: renderSettingsAll },
+  collab: { title: "协作", render: renderCollab },
+  admin: { title: "群管", render: renderAdmin },
   system: { title: "系统", render: renderSystem },
 };
 
@@ -1236,6 +3016,8 @@ const SUBTABS = {
   ],
   memory: [
     { key: "permanent", title: "永久记忆", render: renderPermanentMemory },
+    /* 原来是一级项「记忆星图」，并进记忆板块当一栏 */
+    { key: "starmap", title: "星图", render: renderStarMap },
     { key: "summary", title: "记忆总览", render: renderM3Overview },
     /* 0.7.0：「按用户分」取消，认识的人合并进好感度页 */
     { key: "sessions", title: "按会话分", render: renderM3Sessions },
@@ -1253,6 +3035,15 @@ const SUBTABS = {
   qq: [
     { key: "space", title: "空间", render: () => renderQQ() },
     { key: "avatar", title: "头像", render: renderAvatarPage },
+  ],
+  settings: [
+    { key: "overview", title: "总览", render: renderSettingsAll },
+    { key: "snapshots", title: "快照", render: renderSettingsRead },
+  ],
+  collab: [
+    { key: "board", title: "分工总览", render: () => renderCollab() },
+    { key: "peers", title: "外部插件", render: renderCollabPeers },
+    { key: "admin", title: "群管", render: renderAdmin },
   ],
 };
 
@@ -1276,7 +3067,11 @@ function paintSubtabs() {
       (sub) =>
         `<button class="subtab${sub.key === currentSub ? " is-active" : ""}" data-sub="${esc(sub.key)}">${esc(
           sub.title
-        )}</button>`
+        )}${
+          sub.badge
+            ? `<i class="subtab-badge ${esc(sub.tone || "")}">${esc(sub.badge)}</i>`
+            : ""
+        }</button>`
     )
     .join("");
   subtabsEl.querySelectorAll("[data-sub]").forEach((btn) => {
@@ -1289,6 +3084,8 @@ function setSub(key) {
   const hit = subs.find((sub) => sub.key === key);
   if (!hit) return;
   currentSub = hit.key;
+  // 切换人物页的子页时回到列表，否则从详情切到关系网会显示错东西
+  if (currentView === "people") relationKey = "";
   applyHash(`#${currentView}/${currentSub}`);
   paintSubtabs();
   render();
@@ -1297,6 +3094,8 @@ function setSub(key) {
 function setView(name, sub) {
   if (!VIEWS[name]) return;
   settingsCache = null;
+  // 从别的视图进来时，人物页要回到名册，不能停在上次看的那个人身上
+  if (name !== "people") relationKey = "";
   currentView = name;
   const subs = subsOf(name);
   if (subs.length) {
@@ -1413,7 +3212,12 @@ function loadingHtml() {
   </div>`;
 }
 
-async function render() {
+async function render(opts) {
+  /* silent = 站内刷新（切页签、切筛选、保存后重画）：
+     不清屏、不塞 loading、也不先拿旧内容覆盖 —— 就让现有画面留着，
+     等数据到手后渲染函数自己一次性替换。否则每次点按钮都要闪一下：
+     清屏 → 转圈 → 重画，数据走 bridge 那几十上百毫秒就是闪的那一下。 */
+  const silent = !!(opts && opts.silent);
   const jobView = currentView;
   const jobSub = currentSub;
   const bootAt = performance.now();
@@ -1432,7 +3236,10 @@ async function render() {
   const cacheKey = `${jobView}/${currentSub}`;
   const hit = viewCache.get(cacheKey);
   const fresh = hit && Date.now() - hit.at < 120000;
-  if (fresh) {
+  if (silent) {
+    // 什么都不做：保住当前 DOM
+    stopProgress();
+  } else if (fresh) {
     view.innerHTML = hit.html;
     stopProgress();
   } else {
@@ -1632,20 +3439,68 @@ function configCard(group, options) {
   const rest = group.items.filter((item) => !coreKeys.includes(item.key));
   const uid = `grp-${group.name}`;
 
+  /* expandAll：全部铺开、全部卡片化。
+     QQ 页那种"一眼看全所有参数"的场景用它。
+     两件事必须一起做，否则页面会很乱：
+       1. core 和 rest 要**合并进同一个网格**——一半两列行、一半卡片，看着像两个页面拼的；
+       2. exclude 掉已经做成功能卡片的 key，不然同一个开关在上下两处各出现一次。
+  */
+  const expandAll = !!opts.expandAll;
+  const exclude = new Set(opts.exclude || []);
+
+  if (expandAll) {
+    const all = group.items.filter((item) => !exclude.has(item.key));
+    /* 注意：两套皮肤里的 .cfg-row 都是 display:grid 两列
+       （style.css: 250px 1fr；night.css: minmax(0,1fr) minmax(190px,320px)）。
+       只写 flex-direction:column 是没用的——所以这里必须把 grid 也一起压掉，
+       否则卡片里左列会被挤到 0 宽，文字就一个字一行竖着排。
+       用 !important 是因为要同时覆盖 day / night 两套皮肤的同名规则。 */
+    const gridStyle = `<style>
+      .cfg-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(228px,1fr));
+        gap:10px;margin-top:12px;align-items:stretch}
+      /* 卡片内部：标签在上、控件贴底。
+         描述文字行数不一样时，如果不把控件压到底，同一排的输入框会高低参差。 */
+      .cfg-grid .cfg-row{display:flex!important;flex-direction:column!important;
+        justify-content:flex-start!important;gap:8px!important;align-items:stretch!important;
+        background:var(--bg-soft);border:1px solid var(--line);border-radius:10px;
+        padding:12px 14px 13px;margin:0;min-height:0;border-bottom:0!important}
+      .cfg-grid .cfg-row > div{display:block!important;width:100%!important;
+        min-width:0!important;justify-content:flex-start!important}
+      .cfg-grid .cfg-row > div:last-child{margin-top:auto!important}
+      .cfg-grid .cfg-row .cfg-label{font-size:12px;color:var(--ink-soft);line-height:1.5;
+        word-break:normal;overflow-wrap:anywhere}
+      .cfg-grid .cfg-row .hint{display:block;margin-top:3px;font-size:10.5px;
+        color:var(--ink-faint);line-height:1.5}
+      .cfg-grid .cfg-row input,.cfg-grid .cfg-row select,.cfg-grid .cfg-row textarea{
+        width:100%!important;box-sizing:border-box;max-width:none!important}
+      /* textarea 按行数收一点，别一个就算整排高度 */
+      .cfg-grid .cfg-row textarea{min-height:58px!important}
+      .cfg-grid .cfg-row .switch{justify-content:flex-start}
+    </style>`;
+    return `<section class="cfg-group" id="${uid}">
+      ${gridStyle}
+      <div class="cfg-head">
+        <h3>${esc(opts.title || group.title)}</h3>
+        <p>${esc(firstSentence(opts.desc || group.desc, 60))}</p>
+      </div>
+      ${all.length ? `<div class="cfg-grid">${all.map((item) => rowHtml(item, false)).join("")}</div>` : ""}
+    </section>`;
+  }
+
+  const restHtml = rest.length
+    ? `<details class="adv">
+        <summary>高级设置（${rest.length} 项）</summary>
+        ${rest.map((item) => rowHtml(item, false)).join("")}
+      </details>`
+    : "";
+
   return `<section class="cfg-group" id="${uid}">
     <div class="cfg-head">
       <h3>${esc(opts.title || group.title)}</h3>
       <p>${esc(firstSentence(opts.desc || group.desc, 60))}</p>
     </div>
     ${core.map((item) => rowHtml(item, true)).join("")}
-    ${
-      rest.length
-        ? `<details class="adv">
-            <summary>高级设置（${rest.length} 项）</summary>
-            ${rest.map((item) => rowHtml(item, false)).join("")}
-          </details>`
-        : ""
-    }
+    ${restHtml}
   </section>`;
 }
 
@@ -1993,6 +3848,88 @@ function changelogHtml(key) {
   ]);
 
   /* ---------------- 1.3.1 · 新功能 ---------------- */
+  /* ---------------- 1.4.5 · 2026-12-01 · 新增 ---------------- */
+  const v145hero = `
+    <div class="cl-hero">
+      <span class="cl-hero-badge">重磅更新</span>
+      <img class="cl-hero-img" src="./assets/compat-fish.png"
+        alt="从绫 × 鱼的心 · 兼容完成" loading="lazy" />
+    </div>
+    ${ul([
+      item("主动说话，不再空着手",
+        "鱼的那边到点想开口的时候，会先翻一遍从绫记下的东西。接的是你们真聊过的事，不是干巴巴一句「在吗」。"),
+      item("两套同时开，不打架",
+        "心境、主动找人、长夜这三层各管各的，谁先说、什么时候说都有分寸。不会一起抢麦，也不会半夜轮流叫你。"),
+      item("开箱即用，不硬绑",
+        "适配层只做能力探测，不强行依赖任何插件。装了哪个记忆插件都能接上，没装就退回自己那套，不报错。"),
+    ])}
+    <p class="cl-hero-quote">她记下的东西，终于不只是摆在那儿了</p>
+    <button class="cl-jump" type="button" data-goto="collab">
+      更多兼容，移步协作页面 →
+    </button>
+  `;
+
+  /* ---------------- 1.5.0 · 预告 ---------------- */
+  const v150preview = `
+    <div class="cl-hero">
+      <span class="cl-hero-badge soon">下一版本</span>
+      <img class="cl-hero-img" src="./assets/life-plugin.jpg"
+        alt="从绫开始 · 我的生活 插件预告" loading="lazy" />
+    </div>
+    ${ul([
+      item("刷抖音、看视频，评论回复一条龙",
+        "她自己会去看，看完了会评论。不是转发个链接给你，是她真的看过。"),
+      item("本地唱歌、点歌、语音条",
+        "用本机生成，不烧额度。唱完直接发语音条。"),
+      item("学画画，本地无审查",
+        "画完存进自己的图库，不用每次现画。"),
+      item("逛各大社媒",
+        "自己去看，看到什么会记下来。"),
+      item("日程库：已完成与计划",
+        "她开始有「今天做了什么、明天要做什么」。"),
+      item("学习流行，建立学习库",
+        "追得上当下的东西，不是只记得训练集里那些。"),
+      item("更多自主行为",
+        "不用等被叫，自己会找事做。"),
+      item("自己逛项目、自己加功能",
+        "看到合适的会自己接进来试。"),
+    ])}
+    <p class="cl-hero-quote">独立显卡最优 · 无显卡走模型 · 手机递减，均有替代</p>
+  `;
+
+  const v142news = ul([
+    item("和「鱼的心」的兼容做成了可切换的",
+      "两个插件跑在同一台机器上，同一件事两边都做的话，表现就是刚问完一句过一会儿又来一句。现在每一项只问一句「这块归谁」——主动开口、作息、状态自述、长期记忆——选了谁，另一边的对应开关自动关掉，不需要去两边配置里对着改。"),
+    item("记忆桥是单向的，只做鱼的接口",
+      "鱼只认 fish_heart_recall 和 fish_heart_remember 两个方法，从绫把自己的记忆库包成这两个实现。只单向是硬规定：双向调用会让同一件事写两遍，记忆条数立刻翻倍。召回失败返回空、写回失败返回 false，都不抛异常——鱼那边只等 2.5 秒，抛了也是白等。"),
+    item("改对方配置走白名单，带类型声明",
+      "切归属要动鱼的配置，这是最危险的一步。所以只有 11 个键能写，每个都声明了期望类型。类型要写死是因为最阴的失败不是报错，而是把 false 写成字符串「false」——任何 bool(「false」) 都是 true，写完再也不会生效，表面上却一切正常。"),
+    item("人物档案多了「近期」页签",
+      "档案页原来两个页签，现在三个。新的这个回答「她现在的判断是什么、什么时候形成的、基于什么」：画像更新时间 / 依据条数 / 当前阶段 / 好感度四格，下面是她心里的样子、每天凌晨重写的每日反思、以及最近发生的 20 件事（按时间倒序）。"),
+    item("画像挑记忆开始看新近程度",
+      "以前只按重要度排，结果是三个月前的高等级记忆永远压着昨天刚发生的事。现在加了时间因子：一周内的记忆最多抬 1.5 倍，一个月前回落。只给画像用，聊天时注入记忆的排序一点没动——那边要的是稳定，不能让同一条记忆过几小时就换位置。"),
+    item("工具页从「试跑」改成「能不能用」",
+      "去掉每行一个的试跑按钮，改成按分组铺卡片，每张标「可用 / 已关闭」。可用是真算的：单个能力关掉、或者整个能力模块关掉，卡片都会变灰。"),
+    item("QQ 页铺成功能卡片",
+      "原来是一堆信息罗列，现在按「要不要 cookie」分三区，每张卡底下挂开关，点了立刻写配置。扩展设置挪到功能卡后面，全部铺开不折叠，已经从卡片接管过的七个键从表单里剔掉，不再同一页出现两次。"),
+    item("手机端补齐了三个页面",
+      "人物关系、群管、好感度编辑。手机页面原来停在 1.1.1，之后桌面加的协作、群管、关系都没跟上，这次一起补了。"),
+  ]);
+
+  /* ---------------- 1.4.5 · 修复 ---------------- */
+  const v142fix = ul([
+    item("每日反思一直查不到",
+      "功能是好的，每天凌晨都在生成，但面板上永远空白。原因是写入用 subject_ref（reflect:ling:user:qq:3190568934），读取拼的是 reflect:ling:user:3190568934——少一层 qq:。修的时候还踩了两步：先命中了 11-06 的旧版，改成取最新又命中了 10-29 的，最后把 user:qq: 提到候选第一位才对上。"),
+    item("头像通道一直显示不可用",
+      "页头永远写「现在拿不到 bot 客户端」，实际一直是通的。接口只合了图库状态，漏了头像模块自己的状态，而 available 这个字段只在后者里。"),
+    item("协作页的迷你曲线粗得像马克笔描的",
+      "一条 CSS 规则写成了 .cb-page svg{width:100%}，通配所有 SVG，把 66×24 的小曲线撑到整卡宽。线跟着放大。收窄到只作用于雷达图和数据流图两个。"),
+    item("QQ 页高级设置文字竖着排",
+      "一个字一行。两套皮肤里的配置行本来就是 grid 两列布局，只写 flex-direction:column 毫无作用，卡片缩窄后左列被压成 0 宽。必须把 display:grid 和列定义一起覆盖。"),
+    item("删废弃代码时切错边界",
+      "两次都发生在整块删除上：一次吃掉了系统页整个渲染函数，一次吃掉一段又接错到别的函数上。两次都是手工重建的。这版之后动手前先备份整份文件。"),
+  ]);
+
   const v131news = ul([
     item("永久记忆给了一套明确判据",
       "以前 taboo 标签一票定 0 级，加上老数据迁移把 protect=1 的全刷成 0 级，157 条「永久记忆」里有 77 条是普通对话（某人说自己忘记高考报名了）。现在要求「有明确对象的禁令」——「不要动 aaa 文件夹」算，「别提了」「别管我」不算，后者在中文里出现频率太高，一命中就进永久档等于没门槛。"),
@@ -2093,6 +4030,22 @@ function changelogHtml(key) {
   if (key === "fixes") {
     return `
       ${ver(
+        "1.4.1 → 1.4.5 · 重磅",
+        "从绫 × 鱼的心，兼容完成",
+        "2026-11-30",
+        "",
+        v145hero,
+        true
+      )}
+      ${ver(
+        "1.4.1 → 1.4.5",
+        "六个「数据在、界面看不见」",
+        "2026-12-01",
+        "修的比加的多。最典型的是每日反思：功能一直好的，每天凌晨都在生成，但面板上永远空白——写入用一个键名，读取用另一个，少了一层前缀。同类的还有头像通道一直显示不可用。另外两次删代码切错边界，吃掉了整个函数。",
+        v142fix,
+        true
+      )}
+      ${ver(
         "1.3.0 → 1.3.1 · 新增",
         "永久记忆怎么判",
         "2026-11-15",
@@ -2185,6 +4138,14 @@ function changelogHtml(key) {
   if (key === "news") {
     return `
       ${ver(
+        "1.4.1 → 1.4.5 · 重磅",
+        "从绫 × 鱼的心，兼容完成",
+        "2026-11-30",
+        "",
+        v145hero,
+        true
+      )}
+      ${ver(
         "1.2.0 → 1.3.0",
         "空间、安静与手机端",
         "2026-11-14",
@@ -2243,7 +4204,15 @@ function changelogHtml(key) {
   }
   if (key === "next") {
     return `
-      <div class="cl-eyebrow">ROADMAP · 下次更新</div>
+      ${ver(
+        "1.4.5 → 1.5.0 · 预告",
+        "同步推出《从绫开始 · 我的生活》",
+        "计划中",
+        "下一个大版本，她会开始有自己的日子。独立插件，和本体各自发布。",
+        v150preview,
+        false
+      )}
+      <div class="cl-eyebrow">ROADMAP · 更远一点</div>
       <p class="cl-lead">下面这些是这一版没做完、或者要等前面稳跑一段才敢动的。写在这里是为了让进度看得见。</p>
       ${vNext}`;
   }
@@ -2271,6 +4240,11 @@ async function renderChangelog() {
       <output>${Math.round(scale * 100)}%</output>
       <button type="button" data-cl-fs="1" title="调大">A+</button>
     </div>` + changelogHtml(key);
+
+  // 更新页里指向别的板块的按钮（更多兼容 → 协作）
+  view.querySelectorAll("[data-goto]").forEach((btn) => {
+    btn.onclick = () => setView(btn.dataset.goto);
+  });
 
   view.querySelectorAll("[data-cl-fs]").forEach((btn) => {
     btn.onclick = () => {
@@ -2335,23 +4309,37 @@ async function renderOverview() {
 
     <h2 class="sec">各板块</h2>
     <div class="entry-grid">
-      ${[
-        ["persona", "人格", "人设来源、说话方式"],
-        ["behavior", "行为", "回不回、怎么分句、看懂什么"],
-        ["memory", "记忆", "记什么、忘什么、注入多少"],
-        ["tools", "工具", "能查什么、限流与开关"],
-        ["qq", "QQ", "签名、名片、空间"],
-        ["system", "系统", "生效范围、与其他插件共存"],
-      ]
-        .map(
-          ([key, name, desc]) => `<button class="entry" data-go="${key}">
-            <h3>${esc(name)}</h3><p>${esc(desc)}</p>
-            <span class="badge ${modules[key] === false ? "warn" : ""}">${
-              key === "qq" && modules.qqext === false ? "未就绪" : "进入"
-            }</span>
-          </button>`
-        )
-        .join("")}
+      ${(() => {
+        /* 协作卡片的徽标直接反映"鱼的心有没有在跑"：
+           装了显示「已接入」，没装显示「未装」——不用点进去就知道本机什么状态。 */
+        const peerOn = !!(
+          data.health.compat &&
+          (data.health.compat.present || {})["astrbot_plugin_fish_heart"]
+        );
+        return [
+          ["persona", "人格", "人设来源、说话方式", ""],
+          ["behavior", "行为", "回不回、怎么分句、看懂什么", ""],
+          ["memory", "记忆", "记什么、忘什么、注入多少", ""],
+          ["diary", "日记", "她每天自己写的一段", ""],
+          ["tools", "工具", "能查什么、限流与开关", ""],
+          ["qq", "QQ", "签名、名片、空间", ""],
+          ["collab", "协作", "和鱼的心怎么分工、谁管什么", peerOn ? "已接入" : "未装"],
+          ["system", "系统", "生效范围、与其他插件共存", ""],
+        ]
+          .map(([key, name, desc, tag]) => {
+            let cls = modules[key] === false ? "warn" : "";
+            let text = key === "qq" && modules.qqext === false ? "未就绪" : "进入";
+            if (tag) {
+              text = tag;
+              cls = tag === "已接入" ? "on" : "";
+            }
+            return `<button class="entry" data-go="${key}">
+              <h3>${esc(name)}</h3><p>${esc(desc)}</p>
+              <span class="badge ${cls}">${esc(text)}</span>
+            </button>`;
+          })
+          .join("");
+      })()}
     </div>
 
     <h2 class="sec">模块状态</h2>
@@ -2635,7 +4623,8 @@ function memImpBar(value) {
   return `<span class="mem-imp" title="重要度 ${(pct / 100).toFixed(2)}"><i style="width:${pct}%"></i></span>`;
 }
 
-function memCard(row) {
+function memCard(row, opts) {
+  const o = opts || {};
   const where = row.session_label ? esc(row.session_label) : "未标来源";
   return `<article class="mem-card">
     <div class="mem-card-head">
@@ -2644,7 +4633,8 @@ function memCard(row) {
       <span class="mem-where">${where}</span>
       <span class="mem-time mono">${esc(row.created_text || "")}</span>
       ${memImpBar(row.importance)}
-      <button class="plain mem-forget" data-forget="${row.id}">忘记</button>
+      ${row.private_only ? '<span class="mem-kind" style="color:var(--warn)">仅此处</span>' : ""}
+      ${o.noForget ? "" : `<button class="plain mem-forget" data-forget="${row.id}">忘记</button>`}
     </div>
     <p class="mem-text">${esc(row.text)}</p>
   </article>`;
@@ -2784,7 +4774,7 @@ async function renderMemoryCards(keyword, sessionId, kind) {
       <button class="ghost" id="m-go">筛选</button>
     </div>
 
-    <div class="mem-body">
+    <div class="mem-body" style="--mem-view:440px">
       <aside class="mem-sessions mem-scroll">
         <button class="mem-session ${sessionId ? "" : "is-active"}" data-session="">
           <span class="lbl">全部会话</span>
@@ -2898,6 +4888,42 @@ async function renderTools() {
   const data = await get("page/tools");
   const items = data.items || [];
 
+  /* 按分组归拢：同组的能力放一起，光看名字看不出它们是干嘛的 */
+  const groups = [];
+  const index = {};
+  items.forEach((it) => {
+    const g = it.group || "其他";
+    if (!(g in index)) {
+      index[g] = { name: g, rows: [] };
+      groups.push(index[g]);
+    }
+    index[g].rows.push(it);
+  });
+
+  const usable = items.filter((it) => it.available).length;
+
+  const card = (row) => `<div class="tk-card${row.available ? "" : " is-off"}">
+    <div class="tk-head">
+      <b>${esc(row.name)}</b>
+      <span class="tk-state ${row.available ? "ok" : "off"}">${
+        row.available ? "✓ 可用" : "× 已关闭"
+      }</span>
+    </div>
+    <p class="tk-desc">${esc(firstSentence(row.description, 80))}</p>
+    ${
+      (row.parameters || []).length
+        ? `<div class="tk-params">${row.parameters
+            .map((p) => `<code>${esc(typeof p === "string" ? p : p.name || JSON.stringify(p))}</code>`)
+            .join("")}</div>`
+        : ""
+    }
+    <div class="tk-foot">
+      <span>调用 ${esc(row.calls)} 次</span>
+      ${row.errors ? `<span class="warn">失败 ${esc(row.errors)}</span>` : ""}
+      ${row.avg_ms ? `<span>均 ${esc(row.avg_ms)}ms</span>` : ""}
+    </div>
+  </div>`;
+
   view.innerHTML = `
     ${configCard(pickGroup(settings, "capability"), {
       title: "工具设置",
@@ -2905,57 +4931,49 @@ async function renderTools() {
     })}
     ${pageActions()}
 
-    <h2 class="sec">已注册能力</h2>
+    <h2 class="sec">能力一览 <span class="cb-count">${items.length} 项 · 可用 ${usable}</span></h2>
     ${
       items.length
-        ? `<table class="list">
-            <thead><tr><th>名称</th><th>分组</th><th>说明</th><th>调用</th><th></th></tr></thead>
-            <tbody>
-              ${items
-                .map(
-                  (row) => `<tr>
-                    <td class="mono">${esc(row.name)}</td>
-                    <td class="dim">${esc(row.group)}</td>
-                    <td class="txt dim">${esc(firstSentence(row.description, 40))}</td>
-                    <td class="dim mono">${esc(row.calls)}/${esc(row.errors)} · ${esc(row.avg_ms)}ms</td>
-                    <td><button class="plain" data-test="${esc(row.name)}">试跑</button></td>
-                  </tr>`
-                )
-                .join("")}
-            </tbody></table>`
+        ? groups
+            .map(
+              (g) => `<h3 class="tk-group">${esc(g.name)}
+                <span>${g.rows.length} 项 · 可用 ${g.rows.filter((r) => r.available).length}</span></h3>
+                <div class="tk-grid">${g.rows.map(card).join("")}</div>`
+            )
+            .join("")
         : '<div class="empty">能力模块未启用</div>'
     }
+    <div class="cb-tip">这里只展示能力做了什么、能不能用。想试跑就去聊天里让它调用。</div>
+
+    <style>
+      .tk-group{display:flex;align-items:baseline;gap:10px;font-size:14px;font-weight:600;
+        color:var(--ink-soft);margin:24px 0 10px;padding-bottom:7px;
+        border-bottom:1px solid var(--line-soft)}
+      .tk-group span{margin-left:auto;font-size:11.5px;font-weight:400;color:var(--ink-faint)}
+      .tk-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
+      .tk-card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);
+        padding:14px 16px;display:flex;flex-direction:column;gap:7px}
+      .tk-card.is-off{opacity:.72;background:var(--bg-soft)}
+      .tk-head{display:flex;align-items:baseline;gap:8px}
+      .tk-head b{font-size:14px;color:var(--ink);font-family:var(--v6-mono)}
+      .tk-card.is-off .tk-head b{color:var(--ink-soft)}
+      .tk-state{margin-left:auto;font-size:11px;white-space:nowrap}
+      .tk-state.ok{color:var(--accent)}
+      .tk-state.off{color:var(--ink-faint)}
+      .tk-desc{margin:0;font-size:12.5px;color:var(--ink-soft);line-height:1.65}
+      .tk-params{display:flex;gap:6px;flex-wrap:wrap}
+      .tk-params code{font-family:var(--v6-mono);font-size:10.5px;color:var(--accent);
+        background:var(--accent-soft);padding:1px 6px;border-radius:4px}
+      .tk-foot{display:flex;gap:10px;flex-wrap:wrap;font-size:11px;color:var(--ink-faint);
+        padding-top:7px;border-top:1px solid var(--line-soft)}
+      .tk-foot .warn{color:var(--warn)}
+    </style>
   `;
 
   bindConfigCards(view);
   bindPageSave();
-  view.querySelectorAll("[data-test]").forEach((btn) => {
-    btn.onclick = async () => {
-      const raw = prompt(`${btn.dataset.test} 参数（JSON，可留空）`, "{}");
-      if (raw == null) return;
-      let params = {};
-      try {
-        params = raw.trim() ? JSON.parse(raw) : {};
-      } catch (err) {
-        askToast("JSON 格式不对", "err");
-        return;
-      }
-      try {
-        const result = await post("page/tools/test", { name: btn.dataset.test, params });
-        askToast(
-          `${result.ok ? "成功" : "失败"} · ${result.elapsed}s${result.cached ? "（缓存）" : ""} · ${
-            result.text || result.error
-          }`,
-          result.ok ? "ok" : "err"
-        );
-      } catch (err) {
-        askToast(err.message, "err");
-      }
-    };
-  });
 }
 
-/* ------------------------------------------------------------------ QQ */
 async function renderQQ() {
   if (isNightUI() && typeof njQQ === "function") return njQQ();
   const settings = await loadSettings();
@@ -2965,45 +4983,90 @@ async function renderQQ() {
   const canWrite = !!qzone.write_allowed;
 
   view.innerHTML = `
-    ${configCard(pickGroup(settings, "qq_extra"), {
-      title: "QQ 扩展设置",
-      desc: "发说说需要先打开写权限；空间访问靠协议端的登录态，不用另外装插件",
-    })}
+    ${(() => {
+      /* 按「要不要 cookie」分区：前两组的能力完全不碰登录态，
+         空间那组离开 cookie 就是摆设。分区比罗列清楚得多。 */
+      const qe = settings.qq_extra || {};
+      const on = (k) => !!qe[k];
+      const card = (opt) => {
+        const live = on(opt.key);
+        return `<div class="qq-card${live ? " is-on" : ""}">
+          <div class="qq-head">
+            <b>${esc(opt.title)}</b>
+            <span class="qq-state ${live ? "ok" : "off"}">${live ? "✓ 已开" : "× 已关"}</span>
+          </div>
+          <p class="qq-desc">${esc(opt.desc)}</p>
+          <div class="qq-meta">${esc(opt.meta || "")}</div>
+          <button class="qq-toggle${live ? " is-on" : ""}" data-qq-key="${esc(opt.key)}" data-qq-on="${
+            live ? "1" : "0"
+          }">${live ? "关闭" : "开启"}</button>
+        </div>`;
+      };
+
+      const basic = [
+        { key: "avatar_auto_change", title: "头像更换",
+          desc: "允许她自己换头像，她挑好了就换上",
+          meta: `每天最多 ${qe.avatar_daily_limit ?? 3} 次 · 不碰 cookie` },
+        { key: "signature_auto_update", title: "个性签名",
+          desc: "心情变了会自己改签名",
+          meta: "协议端直接改 · 不碰 cookie" },
+        { key: "poke_enabled", title: "戳一戳",
+          desc: "被人戳了有反应，也可以反戳回去",
+          meta: qe.poke_antipoke ? "反戳已开" : "只回应不反戳" },
+      ];
+
+      const space = [
+        { key: "qzone_allow_write", title: "允许写空间",
+          desc: "关着的话发说说、评论、点赞全都不动",
+          meta: auth.ok ? "登录态已就绪" : "⚠ 还没有登录态" },
+        { key: "qzone_auto_post", title: "每日自动发",
+          desc: "按心情自己发一条说说",
+          meta: `每天 ${qe.qzone_daily_min ?? 1}–${qe.qzone_daily_max ?? 2} 条` },
+        { key: "qzone_feed_browse", title: "刷好友动态",
+          desc: "会主动去看别人最近发了什么",
+          meta: `每天最多 ${qe.qzone_feed_browse_max ?? 3} 次` },
+      ];
+
+      const other = [
+        { key: "profile_card_enabled", title: "资料卡",
+          desc: "需要时生成一张用户资料卡",
+          meta: "不碰 cookie" },
+      ];
+
+      const section = (title, hint, list) => `<h2 class="sec">${title}
+        <span class="cb-count">${hint}</span></h2>
+        <div class="qq-grid">${list.map(card).join("")}</div>`;
+
+      return `
+        ${section("基础能力", "不碰 cookie，随时能用", basic)}
+        ${section("空间说说", auth.ok ? "登录态已就绪" : "缺登录态，这组暂时用不了", space)}
+        ${section("其他", "独立开关", other)}
+      `;
+    })()}
+
+    <h2 class="sec">扩展设置 <span class="cb-count">上面的开关之外的细项</span></h2>
+    <div class="qq-cfgwrap">
+      ${configCard(pickGroup(settings, "qq_extra"), {
+        title: "详细参数",
+        desc: "上面开关之外的细项都在这里，全部铺开、不用展开",
+        expandAll: true,
+        exclude: ["qzone_allow_write", "qzone_auto_post", "qzone_feed_browse",
+                  "avatar_auto_change", "signature_auto_update", "poke_enabled",
+                  "profile_card_enabled"],
+      })}
+    </div>
     ${pageActions()}
 
-    <h2 class="sec">三项能力，各管各的</h2>
-    <div class="compat-grid">
-      <div class="compat-cell"><div class="k">头像 / 昵称</div><div class="v"><span class="badge on">可用</span></div></div>
-      <div class="compat-cell"><div class="k">靠什么</div><div class="v dim">协议端的 get_stranger_info，不吃 cookie</div></div>
-      <div class="compat-cell"><div class="k">签名 / 状态</div><div class="v">${
-        ((settings.qq_extra || {}).avatar_auto_change) ? '<span class="badge on">已开</span>' : '<span class="badge warn">关闭</span>'
-      }</div></div>
-      <div class="compat-cell"><div class="k">靠什么</div><div class="v dim">协议端的 set_self_longnick，也不吃 cookie</div></div>
-      <div class="compat-cell"><div class="k">空间说说</div><div class="v">${
-        auth.ok ? '<span class="badge on">已就绪</span>' : '<span class="badge warn">需要登录态</span>'
-      }</div></div>
-      <div class="compat-cell"><div class="k">靠什么</div><div class="v dim">唯一的例外：必须拿到空间 cookie</div></div>
-    </div>
-    <p class="hint" style="margin:10px 0 0">上面三项互不影响。头像和签名不要 cookie，只有空间说说才需要；登录态丢了不影响前两项。</p>
-
     <h2 class="sec">空间登录态</h2>
-    <div class="compat-grid">
-      <div class="compat-cell"><div class="k">模式</div><div class="v">${esc(
-        modeText[qzone.mode] || qzone.mode
-      )}</div></div>
-      <div class="compat-cell"><div class="k">登录态</div><div class="v">${
-        auth.ok ? `<span class="badge on">已就绪 · ${esc(auth.uin)}</span>` : '<span class="badge warn">未获取</span>'
-      }</div></div>
-      <div class="compat-cell"><div class="k">来源</div><div class="v dim">${esc(auth.source || "—")}</div></div>
-      <div class="compat-cell"><div class="k">获取时间</div><div class="v dim">${esc(
-        auth.refreshed_text || "—"
-      )}</div></div>
-      <div class="compat-cell"><div class="k">写权限</div><div class="v">${
-        canWrite ? '<span class="badge on">已开</span>' : '<span class="badge warn">关闭</span>'
-      }</div></div>
-      <div class="compat-cell"><div class="k">外部空间插件</div><div class="v dim">${
-        qzone.external ? "已装（可共存）" : "未装"
-      }</div></div>
+    <div class="qq-status">
+      <span><em>模式</em>${esc(modeText[qzone.mode] || qzone.mode || "—")}</span>
+      <span><em>登录态</em>${
+        auth.ok ? `已就绪 · ${esc(auth.uin)}` : "未获取"
+      }</span>
+      <span><em>来源</em>${esc(auth.source || "—")}</span>
+      <span><em>获取于</em>${esc(auth.refreshed_text || "—")}</span>
+      <span><em>写权限</em>${canWrite ? "已开" : "关闭"}</span>
+      <span><em>外部空间插件</em>${qzone.external ? "已装（可共存）" : "未装"}</span>
     </div>
     ${qzone.note ? `<p class="hint" style="margin:10px 0 0">${esc(qzone.note)}</p>` : ""}
 
@@ -3032,10 +5095,57 @@ async function renderQQ() {
         </div>
       </div>
     </div>
+
+    <style>
+      .qq-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(232px,1fr));gap:12px}
+      .qq-card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);
+        padding:14px 16px;display:flex;flex-direction:column;gap:7px;
+        transition:border-color .16s}
+      .qq-card.is-on{border-color:var(--accent-line)}
+      .qq-head{display:flex;align-items:baseline;gap:8px}
+      .qq-head b{font-size:14px;color:var(--ink)}
+      .qq-card.is-on .qq-head b{color:var(--accent)}
+      .qq-state{margin-left:auto;font-size:11px;white-space:nowrap}
+      .qq-state.ok{color:var(--accent)}
+      .qq-state.off{color:var(--ink-faint)}
+      .qq-desc{margin:0;font-size:12.5px;color:var(--ink-soft);line-height:1.65}
+      .qq-meta{font-size:11px;color:var(--ink-faint)}
+      .qq-toggle{margin-top:auto;font:inherit;font-size:12.5px;padding:5px 0;width:100%;
+        border-radius:7px;border:1px solid var(--line);background:transparent;
+        color:var(--ink-soft);cursor:pointer;transition:.16s}
+      .qq-toggle:hover{border-color:var(--accent);color:var(--accent)}
+      .qq-toggle.is-on{color:var(--ink-faint)}
+      .qq-toggle.is-on:hover{border-color:var(--warn);color:var(--warn)}
+      .qq-toggle:disabled{opacity:.5;cursor:default}
+      .qq-cfgwrap .cfg-group{background:var(--panel);border:1px solid var(--line);
+        border-radius:var(--radius);padding:16px 18px;margin:0}
+      .qq-cfgwrap .adv{margin-top:10px;border-top:1px solid var(--line-soft);padding-top:10px}
+      .qq-status{display:flex;flex-wrap:wrap;gap:8px 20px;background:var(--panel);
+        border:1px solid var(--line);border-radius:var(--radius);padding:13px 16px;
+        font-size:12.5px;color:var(--ink-soft)}
+      .qq-status em{font-style:normal;color:var(--ink-faint);margin-right:6px}
+    </style>
   `;
 
   bindConfigCards(view);
   bindPageSave();
+
+  /* 卡片上的开关：直接写配置，写完重画这一页 */
+  view.querySelectorAll("[data-qq-key]").forEach((btn) => {
+    btn.onclick = async () => {
+      const key = btn.dataset.qqKey;
+      const cur = btn.dataset.qqOn === "1";
+      btn.disabled = true;
+      try {
+        await post("settings/save", { changes: { [`qq_extra.${key}`]: !cur } });
+        askToast(!cur ? "已开启" : "已关闭", "ok");
+        await renderQQ();
+      } catch (err) {
+        askToast(err.message || "没改上", "err");
+        btn.disabled = false;
+      }
+    };
+  });
 
   const msg = document.getElementById("qz-msg");
   const feedBox = document.getElementById("qz-feed");
@@ -3695,12 +5805,1131 @@ async function renderSubjectDetail(key) {
     };
 }
 
+/* ------------------------------------------------ 1.4.0 人物：关系与画像
+   这一页不另造视觉。名册用「记忆库」的 mem-card 人卡，详情用「会话记忆」的
+   mem-body 两栏（左边会话、右边记忆卡片），统计用 mem-stats 四格，
+   等级用 levelTag 点阵，阶段用 stageChip。跟那几个页面是同一套零件。 */
+
+let relationKey = "";
+let relPickerTypes = [];
+let relSessionId = "";   // 详情页里看哪个会话的记忆，空 = 全部
+let relDetailTab = "profile";  // 详情页两个页签：profile 档案 / memory 记忆
+let relStatusFilter = "active"; // 记忆状态：active 只看活着的 / with_archived 含归档 / all 全部
+
+const REL_FIELDS = [
+  ["my_call", "我叫对方", "比如「望山」"],
+  ["their_call", "对方叫我", "比如「洛水」"],
+  ["tone", "相处语气", "比如「不用客气，可以撒娇」"],
+  ["boundary", "禁区", "比如「不许提别人名字」"],
+];
+
+/* 从别的页面（好感度榜、记忆条目）跳到某个人的档案页。
+   不能直接调 setView：它会把 relationKey 清掉，跳过去只会看到名册。 */
+function jumpToPerson(uid) {
+  if (!uid) return;
+  relationKey = String(uid);
+  relDetailTab = "profile";
+  relSessionId = "";
+  settingsCache = null;
+  currentView = "people";
+  currentSub = "";
+  try {
+    titleEl.textContent = VIEWS.people.title;
+    document.querySelectorAll(".nav-item").forEach((btn) => {
+      btn.classList.toggle("is-active", btn.dataset.view === "people");
+    });
+    applyHash("#people");
+    paintSubtabs();
+  } catch (err) {}
+  render();
+  try {
+    view.scrollIntoView({ block: "start" });
+  } catch (err) {}
+}
+
+async function renderPeople() {
+  if (relationKey) return renderRelationDetail(relationKey);
+  return renderRelationRoster();
+}
+
+function relTypeOptions(types, current) {
+  return (types || [])
+    .map((t) => `<option value="${esc(t.key)}"${t.key === current ? " selected" : ""}>${esc(t.label)}</option>`)
+    .join("");
+}
+
+function relWhen(ts) {
+  return ts ? esc(m3When(ts)) : "—";
+}
+
+/* 关系标签。形状 + 符号 + 尺寸三层区分，样式见 style.css 里 .rel-tag 那段。
+  传 opts.person 就变成可点的按钮（跳那个人的档案）。 */
+function relTag(rel, opts) {
+  const o = opts || {};
+  const r = rel || {};
+  const type = String(r.primary_type || r.rel_type || "other");
+  const label = r.label || r.rel_label || "未设定";
+  const cls = ["rel-tag", o.big ? "is-big" : "", o.person ? "rel-tag-btn" : ""].filter(Boolean).join(" ");
+  const full = o.person ? "plain " + cls : cls;
+  const tag = o.person ? "button" : "span";
+  const attrs = o.person ? ` data-person="${esc(o.person)}" title="点开这个人的档案"` : "";
+  return `<${tag} class="${full}" data-rel="${esc(type)}"${attrs}><i></i>${esc(label)}</${tag}>`;
+}
+
+/* 好感度进度条。不要复用 memImpBar：那个的 title 写的是「重要度」，
+   好感度不是记忆重要度，混用会让悬浮提示在骗人。 */
+function relScoreBar(score) {
+  const n = Math.max(0, Math.min(1000, Number(score) || 0));
+  const pct = Math.max(2, Math.min(100, n / 10));
+  return `<span class="mem-imp" title="好感度 ${Math.round(n)} / 1000">` + `<i style="width:${pct}%"></i></span>`;
+}
+
+/* 一个人一张卡：跟记忆卡片同一副骨架，只是把"记忆"换成"人" */
+function relPersonCard(it) {
+  const bits = [`${it.msg_count} 条记忆`, it.my_call ? `你叫「${it.my_call}」` : "", it.their_call ? `TA 叫「${it.their_call}」` : ""]
+    .filter(Boolean)
+    .join(" · ");
+  return `<article class="mem-card" data-key="${esc(it.user_id)}" style="cursor:pointer">
+    <div class="mem-card-head">
+      ${avatarHtml("user", it.user_id, it.name)}
+      <b style="font-size:15.5px">${esc(it.name)}</b>
+      ${stageChip(it.stage, it.stage_name)}
+      ${relTag(it)}
+      <span class="mem-time mono">${Math.round(Number(it.score) || 0)}</span>
+      ${relScoreBar(it.score)}
+      ${it.pinned ? '<span class="mem-kind" style="color:var(--warn)">置顶</span>' : ""}
+    </div>
+    <p class="mem-text" style="font-size:14px;color:var(--ink-soft)">${esc(bits)}</p>
+  </article>`;
+}
+
+/* ---------------------------------------------------------- 名册
+   三档密度，不是一屏一样的卡：
+     最亲的人   → 大卡，称呼/禁区/最后互动全在
+     常联系     → 中卡，一行读完
+     点头之交   → 无框行，只有名字和日期
+   重量递减，滚下去才有节奏。 */
+
+const REL_CORE_TYPES = ["partner", "family", "best_friend"];
+const REL_MID_TYPES = ["friend", "colleague", "mentor"];
+
+function relTierOf(type) {
+  if (REL_CORE_TYPES.indexOf(type) >= 0) return "core";
+  if (REL_MID_TYPES.indexOf(type) >= 0) return "mid";
+  return "edge";
+}
+
+function relCoreCard(it) {
+  const calls = [it.my_call ? `你叫「${it.my_call}」` : "", it.their_call ? `TA 叫「${it.their_call}」` : ""]
+    .filter(Boolean)
+    .join(" · ");
+  return `<article class="mem-card rel-core" data-key="${esc(it.user_id)}">
+    <div class="rel-core-top">
+      ${avatarHtml("user", it.user_id, it.name, "lg")}
+      <div class="rel-core-id">
+        <div class="rel-core-name">${esc(it.name)}
+          ${stageChip(it.stage, it.stage_name)}
+          ${relTag(it)}
+          ${it.source === "auto" ? '<span class="mem-kind" style="color:var(--ink-faint)">自动</span>' : ""}
+          ${it.pinned ? '<span class="mem-kind" style="color:var(--warn)">置顶</span>' : ""}
+        </div>
+        ${calls ? `<div class="rel-core-call">${esc(calls)}</div>` : ""}
+        ${it.boundary ? `<div class="rel-core-bound">禁区 · ${esc(it.boundary)}</div>` : ""}
+        ${it.tone ? `<div class="rel-core-tone">${esc(it.tone)}</div>` : ""}
+      </div>
+      <div class="rel-core-side">
+        <div class="rel-core-score">${Math.round(Number(it.score) || 0)}</div>
+        <div class="mem-time">${it.last_talk_at ? esc(m3When(it.last_talk_at)) : "还没说过话"}</div>
+        <div class="mem-time">${esc(it.msg_count)} 条记忆</div>
+      </div>
+    </div>
+    ${relScoreBar(it.score)}
+  </article>`;
+}
+
+function relMidCard(it) {
+  const note = it.my_call || it.tone || (it.their_call ? `TA 叫「${it.their_call}」` : "");
+  return `<article class="mem-card" data-key="${esc(it.user_id)}" style="cursor:pointer">
+    <div class="mem-card-head">
+      ${avatarHtml("user", it.user_id, it.name)}
+      <b style="font-size:15.5px">${esc(it.name)}</b>
+      ${stageChip(it.stage, it.stage_name)}
+      ${relTag(it)}
+      ${it.source === "auto" ? '<span class="mem-kind" style="color:var(--ink-faint)">自动</span>' : ""}
+      ${note ? `<span class="mem-where">${esc(note)}</span>` : ""}
+      <span class="mem-time mono" style="margin-left:auto">${esc(it.msg_count)} 条 · ${
+        it.last_talk_at ? esc(m3When(it.last_talk_at)) : "很久没说话"
+      }</span>
+      <span class="mem-time mono">${Math.round(Number(it.score) || 0)}</span>
+      ${relScoreBar(it.score)}
+    </div>
+  </article>`;
+}
+
+function relEdgeRow(it) {
+  return `<button class="mem-session" data-key="${esc(it.user_id)}" style="width:100%">
+    ${avatarHtml("user", it.user_id, it.name)}
+    <span class="lbl">${esc(it.name)}</span>
+    <span class="mem-kind">${esc(it.label || "未设定")}</span>
+    <span class="meta"><span class="n">${Math.round(Number(it.score) || 0)}</span></span>
+    <span class="stamp mono">${it.last_talk_at ? esc(m3When(it.last_talk_at)) : "没说过话"}</span>
+  </button>`;
+}
+
+async function renderRelationRoster() {
+  if (relationKey) return renderRelationDetail(relationKey);
+  const data = (await get("page/relation/list")) || {};
+  const items = data.items || [];
+  const types = data.types || [];
+  const capacity = data.capacity || {};
+  relPickerTypes = types;
+
+  const partnerCap = capacity.partner || { used: 0, max: 0 };
+  const core = items.filter((it) => relTierOf(it.primary_type) === "core");
+  const mid = items.filter((it) => relTierOf(it.primary_type) === "mid");
+  const edge = items.filter((it) => relTierOf(it.primary_type) === "edge");
+  const weekAgo = Date.now() / 1000 - 7 * 86400;
+  const recent = items.filter((it) => Number(it.last_talk_at || 0) >= weekAgo).length;
+  const stale = items.filter((it) => {
+    const t = Number(it.last_talk_at || 0);
+    return !t || t < Date.now() / 1000 - 30 * 86400;
+  }).length;
+
+  const section = (title, hint, body, cls) =>
+    body
+      ? `<div class="m3-blk-h" style="margin-top:26px"><h2>${title}</h2><span>${hint}</span></div>${body}`
+      : "";
+
+  view.innerHTML = `
+    <div class="mem-stats">
+      <div class="mem-stat"><div class="num">${items.length}</div><div class="lbl">标了关系</div></div>
+      <div class="mem-stat"><div class="num">${partnerCap.used}<small style="font-size:15px;font-weight:400"> / ${partnerCap.max || "∞"}</small></div><div class="lbl">恋人</div></div>
+      <div class="mem-stat"><div class="num">${recent}</div><div class="lbl">最近 7 天聊过</div></div>
+      <div class="mem-stat"><div class="num">${stale}</div><div class="lbl">一个月没说话</div></div>
+    </div>
+    ${
+      items.length
+        ? section("最亲的人", `${core.length} 个 · 按好感排`,
+            `<div class="mem-list" style="max-height:460px;min-height:0">${core.map(relCoreCard).join("")}</div>`)
+        : ""
+    }
+    ${items.length ? section("常联系", `${mid.length} 个`,
+        `<div class="mem-list" style="max-height:460px;min-height:0">${mid.map(relMidCard).join("")}</div>`) : ""}
+    ${items.length ? section("点头之交", `${edge.length} 个`,
+        `<div class="mem-sessions" style="position:static;max-height:none">${edge.map(relEdgeRow).join("")}</div>`) : ""}
+    ${
+      items.length
+        ? ""
+        : `<div class="empty">还没有标过关系。<br>点下面「添加关系」，从聊过的人里挑一个。</div>`
+    }
+    <div class="row" style="margin-top:22px">
+      <button class="primary" id="rel-add">添加关系</button>
+      <span class="saved" id="rel-msg"></span>
+    </div>
+    <div id="rel-form"></div>`;
+
+  document.querySelectorAll("[data-key]").forEach((el) => {
+    if (!el.dataset.key) return;
+    el.onclick = () => {
+      relationKey = el.dataset.key;
+      relSessionId = "";
+      relDetailTab = "profile";
+      render();
+    };
+  });
+  const add = document.getElementById("rel-add");
+  if (add) add.onclick = () => paintRelationPicker();
+}
+
+/* ---------------------------------------------------------- 选人 */
+function paintRelationPicker() {
+  const box = document.getElementById("rel-form");
+  if (!box) return;
+  box.innerHTML = `
+    <div class="m3-blk-h" style="margin-top:26px"><h2>给谁标关系</h2><span>从有记忆的人里挑</span></div>
+    <div class="mem-toolbar">
+      <input class="grow" id="rel-q" placeholder="输 QQ 号或昵称，留空看最近聊过的" />
+      <button class="ghost" id="rel-search">查找</button>
+    </div>
+    <div id="rel-hits"></div>`;
+  const q = document.getElementById("rel-q");
+  const btn = document.getElementById("rel-search");
+  if (btn) btn.onclick = () => searchRelationTarget();
+  if (q) {
+    q.onkeydown = (e) => {
+      if (e.key === "Enter") searchRelationTarget();
+    };
+    q.focus();
+  }
+  searchRelationTarget("");
+}
+
+async function searchRelationTarget(keyword) {
+  const hits = document.getElementById("rel-hits");
+  if (!hits) return;
+  const word = keyword != null ? keyword : (document.getElementById("rel-q") || {}).value || "";
+  hits.innerHTML = `<p class="hint">查找中…</p>`;
+  let data = {};
+  try {
+    data = await get("page/memory/subjects", { keyword: word, limit: 24 });
+  } catch (err) {
+    hits.innerHTML = `<p class="hint">${esc(err.message)}</p>`;
+    return;
+  }
+  const list = (data.items || []).slice(0, 24);
+  if (!list.length) {
+    hits.innerHTML = `<p class="hint">没找到。得先有对话记录才会进主体库。</p>`;
+    return;
+  }
+  hits.innerHTML = `<div class="mem-list" style="max-height:420px;min-height:0">${list
+    .map((it) => {
+      const aff = it.affinity || {};
+      const name = it.display_name || it.user_id;
+      return `<article class="mem-card" data-key="${esc(it.user_id)}" data-name="${esc(name)}" style="cursor:pointer">
+        <div class="mem-card-head">
+          ${avatarHtml("user", it.user_id, name)}
+          <b style="font-size:15.5px">${esc(name)}</b>
+          ${stageChip(aff.stage, aff.stage_name || "")}
+          <span class="mem-time mono">${Math.round(Number(aff.score) || 0)}</span>
+          ${relScoreBar(aff.score)}
+        </div>
+      </article>`;
+    })
+    .join("")}</div>`;
+  hits.querySelectorAll(".mem-card[data-key]").forEach((el) => {
+    el.onclick = () => paintRelationEditor(el.dataset.key, el.dataset.name, null);
+  });
+}
+
+/* ---------------------------------------------------------- 编辑表单 */
+async function paintRelationEditor(key, name, current, types) {
+  const box = document.getElementById("rel-form");
+  if (!box) return;
+  const options = types || relPickerTypes;
+
+  let hint = {};
+  if (!current) {
+    try {
+      hint = (await get("page/relation/suggest", { key })) || {};
+    } catch (err) {
+      hint = {};
+    }
+  }
+  const rel = Object.assign({}, hint, current || {});
+  const cur = rel.primary_type || (options[0] || {}).key || "friend";
+  const fields = REL_FIELDS.map(
+    ([field, label, ph]) => `<div class="kv">
+      <span>${label}</span>
+      <input data-field="${field}" value="${esc(rel[field] || "")}" placeholder="${esc(ph)}" />
+    </div>`
+  ).join("");
+
+  box.innerHTML = `
+    <article class="mem-card" style="margin-top:20px">
+      <div class="mem-card-head">
+        ${avatarHtml("user", key, name || key)}
+        <b style="font-size:16px">${esc(name || key)}</b>
+        <span class="mem-where">${esc(key)}</span>
+      </div>
+      <div class="kv"><span>关系</span><select id="rel-type">${relTypeOptions(options, cur)}</select></div>
+      <div class="kv" id="rel-custom-wrap" style="${cur === "other" ? "" : "display:none"}">
+        <span>关系名</span>
+        <input id="rel-custom" value="${esc(rel.custom_label || "")}" placeholder="比如「青梅竹马」" />
+      </div>
+      <p class="hint">下面几格可选，填了更像那么回事，不填也能存</p>
+      ${fields}
+      <div class="row" style="margin-top:12px">
+        <button class="primary" id="rel-save">保存</button>
+        <button class="ghost" id="rel-cancel">取消</button>
+        <span class="saved" id="rel-msg"></span>
+      </div>
+    </article>`;
+
+  const sel = document.getElementById("rel-type");
+  if (sel)
+    sel.onchange = () => {
+      const wrap = document.getElementById("rel-custom-wrap");
+      if (wrap) wrap.style.display = sel.value === "other" ? "" : "none";
+    };
+  const cancel = document.getElementById("rel-cancel");
+  if (cancel)
+    cancel.onclick = () => {
+      const f = document.getElementById("rel-form");
+      if (f) f.innerHTML = "";
+    };
+  const save = document.getElementById("rel-save");
+  if (save)
+    save.onclick = async () => {
+      const msg = document.getElementById("rel-msg");
+      const body = { key, primary_type: (document.getElementById("rel-type") || {}).value || "friend" };
+      const custom = document.getElementById("rel-custom");
+      if (custom) body.custom_label = custom.value || "";
+      body.rel_types = [body.primary_type];
+      document.querySelectorAll("#rel-form [data-field]").forEach((el) => {
+        body[el.dataset.field] = el.value || "";
+      });
+      if (msg) msg.textContent = "保存中…";
+      try {
+        const res = await post("page/relation/save", body);
+        if (msg) msg.textContent = res && res.over_capacity ? "已保存（超过设定人数）" : "已保存";
+        relationKey = key;
+        render({ silent: true });
+      } catch (err) {
+        if (msg) msg.textContent = err.message;
+      }
+    };
+}
+
+/* ---------------------------------------------------------- 关系网 */
+const REL_RINGS = {
+  inner: ["partner", "family", "best_friend"],
+  mid: ["friend", "colleague", "mentor"],
+  outer: ["rival", "acquaintance", "other"],
+};
+
+async function renderRelationMap() {
+  const data = (await get("page/relation/list")) || {};
+  const items = data.items || [];
+  view.innerHTML = `
+    <div class="m3-blk-h"><h2>关系网</h2><span>${items.length ? "内圈最亲，线越粗越熟；点一个人进去" : "还没有人标关系"}</span></div>
+    ${items.length ? `<div class="rel-map-wrap"><canvas id="rel-map"></canvas></div>` : `<div class="empty">一个关系都没标。</div>`}`;
+  if (items.length) drawRelationMap(items);
+}
+
+function drawRelationMap(items) {
+  const canvas = document.getElementById("rel-map");
+  if (!canvas || !canvas.getContext) return;
+  const style = getComputedStyle(document.documentElement);
+  const accent = (style.getPropertyValue("--accent") || "#5f9e83").trim();
+  const inkFaint = (style.getPropertyValue("--ink-soft") || "rgba(128,128,128,.8)").trim();
+  const lineColor = (style.getPropertyValue("--line") || "rgba(128,128,128,.2)").trim();
+
+  const wrap = canvas.parentElement;
+  const width = Math.max(320, wrap.clientWidth || 640);
+  const height = Math.max(360, Math.min(520, width * 0.72));
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = width * dpr;
+  canvas.height = height * dpr;
+  canvas.style.width = width + "px";
+  canvas.style.height = height + "px";
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  const cx = width / 2;
+  const cy = height / 2;
+  const maxR = Math.min(width, height) / 2 - 42;
+
+  const buckets = { inner: [], mid: [], outer: [] };
+  items.forEach((it) => {
+    const type = it.primary_type || "other";
+    if (REL_RINGS.inner.indexOf(type) >= 0) buckets.inner.push(it);
+    else if (REL_RINGS.mid.indexOf(type) >= 0) buckets.mid.push(it);
+    else buckets.outer.push(it);
+  });
+
+  const rings = [
+    { key: "inner", r: maxR * 0.36 },
+    { key: "mid", r: maxR * 0.66 },
+    { key: "outer", r: maxR * 0.94 },
+  ];
+  ctx.strokeStyle = lineColor;
+  ctx.lineWidth = 1;
+  rings.forEach((ring) => {
+    if (!buckets[ring.key].length) return;
+    ctx.beginPath();
+    ctx.setLineDash([3, 5]);
+    ctx.arc(cx, cy, ring.r, 0, Math.PI * 2);
+    ctx.stroke();
+  });
+  ctx.setLineDash([]);
+
+  const nodes = [];
+  rings.forEach((ring, ringIdx) => {
+    const list = buckets[ring.key];
+    if (!list.length) return;
+    list.forEach((it, i) => {
+      const angle = -Math.PI / 2 + (Math.PI * 2 * i) / list.length + ringIdx * 0.18;
+      nodes.push({ x: cx + Math.cos(angle) * ring.r, y: cy + Math.sin(angle) * ring.r, it, angle });
+    });
+  });
+
+  nodes.forEach((node) => {
+    const score = Math.max(0, Math.min(1000, Number(node.it.score) || 0));
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(node.x, node.y);
+    ctx.strokeStyle = lineColor;
+    ctx.lineWidth = 0.7 + (score / 1000) * 3;
+    ctx.stroke();
+  });
+
+  ctx.beginPath();
+  ctx.arc(cx, cy, 22, 0, Math.PI * 2);
+  ctx.fillStyle = accent;
+  ctx.globalAlpha = 0.12;
+  ctx.fill();
+  ctx.globalAlpha = 1;
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+  ctx.fillStyle = inkFaint;
+  ctx.font = "600 13px system-ui,-apple-system,'Segoe UI',sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText("我", cx, cy);
+
+  nodes.forEach((node) => {
+    const score = Math.max(0, Math.min(1000, Number(node.it.score) || 0));
+    const rad = 4 + (score / 1000) * 5;
+    const isPartner = node.it.primary_type === "partner";
+    ctx.beginPath();
+    ctx.arc(node.x, node.y, rad, 0, Math.PI * 2);
+    ctx.fillStyle = isPartner ? accent : inkFaint;
+    ctx.fill();
+    const label = String(node.it.name || node.it.user_id || "").slice(0, 5);
+    ctx.fillStyle = inkFaint;
+    ctx.font = (isPartner ? "600 12px" : "12px") + " system-ui,-apple-system,'Segoe UI',sans-serif";
+    const below = Math.sin(node.angle) > 0.15;
+    ctx.textBaseline = below ? "top" : "bottom";
+    ctx.fillText(label, node.x, node.y + (below ? rad + 11 : -(rad + 11)));
+  });
+
+  canvas.onclick = (ev) => {
+    const rect = canvas.getBoundingClientRect();
+    const mx = (ev.clientX - rect.left) * (width / rect.width);
+    const my = (ev.clientY - rect.top) * (height / rect.height);
+    let hit = null;
+    let best = 26 * 26;
+    nodes.forEach((node) => {
+      const d = (node.x - mx) * (node.x - mx) + (node.y - my) * (node.y - my);
+      if (d < best) {
+        best = d;
+        hit = node;
+      }
+    });
+    if (hit) {
+      relationKey = hit.it.user_id;
+      relSessionId = "";
+      render({ silent: true });
+    }
+  };
+  canvas.style.cursor = "pointer";
+}
+
+/* ---------------------------------------------------------- 单人详情
+   字段一律「标签 + 输入框 + 改」的行式，不再用卡片装字段：
+   卡片适合装一段话，不适合装七个短字段，装着反而散。 */
+
+/* 一行可编辑字段：label + input(readonly) + 按钮 */
+function relRow(scope, key, label, value, placeholder) {
+  return `<div class="kv rel-row">
+    <span>${esc(label)}</span>
+    <input data-row="${esc(scope)}:${esc(key)}" value="${esc(value || "")}"
+      placeholder="${esc(placeholder || "")}" readonly />
+    <button class="plain rel-row-btn" data-row-btn="${esc(scope)}:${esc(key)}">改</button>
+  </div>`;
+}
+
+/* 把一组 rel-row 绑上「改 → 存」两态 */
+function bindRowEditors(root, save) {
+  root.querySelectorAll("[data-row-btn]").forEach((btn) => {
+    const id = btn.dataset.rowBtn;
+    const input = root.querySelector(`[data-row="${id}"]`);
+    if (!input) return;
+    btn.onclick = async () => {
+      if (input.readOnly) {
+        input.readOnly = false;
+        input.classList.add("is-editing");
+        input.focus();
+        input.select && input.select();
+        btn.textContent = "存";
+        return;
+      }
+      btn.textContent = "…";
+      try {
+        await save(id, input.value || "");
+        btn.textContent = "改";
+        input.readOnly = true;
+        input.classList.remove("is-editing");
+      } catch (err) {
+        btn.textContent = "改";
+        alert(err.message);
+      }
+    };
+    // 回车直接存
+    input.onkeydown = (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        btn.click();
+      }
+    };
+  });
+}
+
+/* 记忆页签的分页状态：滚到底就续拉，一直到这个人所有记忆都出来 */
+const relAtomState = { cursor: 0, more: false, loading: false, loaded: 0, total: 0 };
+
+/* 原子条展开/收起。新追加的节点也要绑，所以抽出来单独调。 */
+function bindAtomToggle() {
+  document.querySelectorAll(".nj-ev[data-id]").forEach((el) => {
+    if (el.dataset.bound) return;
+    el.dataset.bound = "1";
+    el.onclick = (ev) => {
+      if (ev.target.closest("[data-forget]")) return;
+      el.classList.toggle("is-open");
+    };
+  });
+}
+
+/* 把新拉到的一批接到时间轴末尾。
+   注意新批次的第一天可能还是「今天」，这时要并进最后一个组，
+   否则会出现两个「11月17日」。 */
+function appendTimeline(rows) {
+  const tl = document.getElementById("rel-timeline");
+  if (!tl || !rows.length) return;
+  const groups = [];
+  rows.forEach((row) => {
+    const ts = Number(row.created_at || 0) || Date.now() / 1000;
+    const dk = njDayKey(ts);
+    let g = groups.find((x) => x.key === dk);
+    if (!g) {
+      g = { key: dk, ts, rows: [] };
+      groups.push(g);
+    }
+    g.rows.push(row);
+  });
+  const lastGroup = tl.querySelector(".nj-tl-group:last-child");
+  groups.forEach((g, idx) => {
+    const evHtml = g.rows.map(njMemEvent).join("");
+    if (idx === 0 && lastGroup && lastGroup.dataset.day === g.key) {
+      lastGroup.insertAdjacentHTML("beforeend", evHtml);
+      return;
+    }
+    const div = document.createElement("div");
+    div.className = "nj-tl-group";
+    div.dataset.day = g.key;
+    div.innerHTML = `<div class="nj-tl-date">
+      <b>${esc(njDayLabel(g.ts))}</b><span>${g.rows.length} 条</span><em>${esc(njClock(g.ts))}</em>
+    </div>${evHtml}`;
+    tl.appendChild(div);
+  });
+  bindAtomToggle();
+}
+
+async function relLoadMore() {
+  const st = relAtomState;
+  if (st.loading || !st.more) return;
+  st.loading = true;
+  const note = document.getElementById("rel-tl-count");
+  if (note) note.textContent = `加载中… ${st.loaded} / ${st.total} 条`;
+  try {
+    const params = { key: relationKey, limit: 60, cursor: st.cursor, status: relStatusFilter };
+    if (relSessionId) params.session = relSessionId;
+    const r = await get("page/memory/person_atoms", params);
+    st.cursor = r.next_cursor || 0;
+    st.more = !!r.has_more;
+    st.loaded += (r.items || []).length;
+    appendTimeline(r.items || []);
+    if (note)
+      note.textContent = st.more
+        ? `${st.loaded} / ${st.total} 条 · 滚到底继续加载`
+        : `已全部加载 ${st.loaded} 条`;
+  } catch (err) {
+    if (note) note.textContent = "加载失败：" + err.message;
+  } finally {
+    st.loading = false;
+  }
+}
+
+async function renderRelationDetail(key) {
+  const sessParam = Object.assign({ status: relStatusFilter }, relSessionId ? { session: relSessionId } : {});
+  const [detail, atomsData, sectionData, reflectData] = await Promise.all([
+    get("page/memory/subject", { key }),
+    get("page/memory/person_atoms", Object.assign({ key, limit: 60 }, sessParam)).catch(() => ({})),
+    get("page/memory/profile/sections").catch(() => ({})),
+    get("page/memory/reflect", { key }).catch(() => ({})),
+  ]);
+
+  const rel = detail.relation || {};
+  const profile = detail.profile || {};
+  const aff = detail.affinity || {};
+  const name = detail.name || key;
+  const fields = profile.fields || {};
+  const customFields = profile.custom_fields || {};
+  const customDefs = (sectionData.custom || []).filter((s) => s.enabled);
+  const groups = atomsData.groups || [];
+  const kinds = atomsData.kinds || [];
+  const totalAtoms = Number(atomsData.total_atoms) || groups.reduce((a, g) => a + Number(g.count || 0), 0);
+  const label = rel.label || "";
+  const maxKind = Math.max(1, ...kinds.map((k) => Number(k.count || 0)));
+  const tab =
+    relDetailTab === "memory" ? "memory" : relDetailTab === "recent" ? "recent" : "profile";
+
+  /* ---------- 档案 ---------- */
+  const words = (profile.keywords || [])
+    .slice(0, 18)
+    .map((w) => `<span class="m3-chip p">${esc(w)}</span>`)
+    .join(" ");
+
+  const builtinRows = Object.keys(fields).length
+    ? Object.entries(fields).map(([k, v]) => relRow("f", k, k, v)).join("")
+    : '<p class="hint">还没有画像</p>';
+
+  const customRows = customDefs
+    .map(
+      (s) => `<div class="kv rel-row rel-row-4">
+        <span>${esc(s.title)}</span>
+        <input data-row="c:${esc(s.key)}" value="${esc(customFields[s.key] || "")}"
+          placeholder="${esc(s.prompt_hint || "让 AI 写什么")}" readonly />
+        <button class="plain rel-row-btn" data-row-btn="c:${esc(s.key)}">改</button>
+        <button class="plain rel-row-del" data-del-section="${esc(s.key)}" title="删掉这个板块">×</button>
+      </div>`
+    )
+    .join("");
+
+  const relRows = ["my_call", "their_call", "tone", "boundary"]
+    .map((k, i) => relRow("r", k, ["我叫对方", "对方叫我", "相处语气", "禁区"][i], rel[k]))
+    .join("");
+
+  const kindBars = kinds.length
+    ? kinds
+        .map(
+          (k) => `<div class="m3-bar"><div class="k">${esc(m3KindCN(k.kind))}</div>
+            <div class="tr"><i style="width:${Math.round((Number(k.count) / maxKind) * 100)}%"></i></div>
+            <div class="n">${esc(k.count)}</div></div>`
+        )
+        .join("")
+    : '<p class="hint">没有类型统计</p>';
+
+  const profileBody = `
+    <div class="mem-stats">
+      <div class="mem-stat"><div class="num">${Math.round(Number(aff.score) || 0)}</div><div class="lbl">好感度 / 1000</div></div>
+      <div class="mem-stat"><div class="num">${totalAtoms}</div><div class="lbl">记忆条数</div></div>
+      <div class="mem-stat"><div class="num">${groups.length}</div><div class="lbl">来源会话</div></div>
+      <div class="mem-stat"><div class="num">${profile.source_count || 0}</div><div class="lbl">画像依据</div></div>
+    </div>
+
+    <div class="m3-cols">
+      <div>
+        <div class="m3-blk-h">
+          <h2>画像</h2><span>${profile.exists ? esc(profile.updated_text || "") : "还没生成"}</span>
+          <button class="plain" id="rel-add-block" style="margin-left:12px;font-size:13px">+ 板块</button>
+        </div>
+        ${
+          profile.summary
+            ? `<div class="m3-note"><em>它心里的样子</em><p>${esc(profile.summary)}</p></div>`
+            : `<p class="hint">还没有画像，点右边「重新生成」让它先写一遍</p>`
+        }
+        ${words ? `<div style="margin-top:12px;line-height:2.2">${words}</div>` : ""}
+        <div id="rel-field-rows" style="margin-top:14px">${builtinRows}${customRows}</div>
+        <div id="rel-block-form"></div>
+      </div>
+      <div>
+        <div class="m3-blk-h"><h2>关系</h2><span>${rel.exists ? "手写的，不会自己变" : "还没标"}</span></div>
+        <div id="rel-rel-rows">${relRows}</div>
+        <div class="row" style="margin-top:8px">
+          <button class="ghost" id="rel-edit">${rel.exists ? "改关系类型" : "标关系"}</button>
+          ${rel.exists ? '<button class="ghost" id="rel-unset">解除</button>' : ""}
+          <span class="saved" id="rel-dmsg"></span>
+        </div>
+        <div id="rel-form"></div>
+
+        <!-- 「每日反思」挪到「近期」页签了，这里原本重复一份同样的文字 -->
+        <div class="m3-blk-h" style="margin-top:22px"><h2>记忆构成</h2><span>按类型</span></div>
+        ${kindBars}
+
+
+        <div class="row" style="margin-top:14px">
+          <button class="ghost" id="rel-build">重新生成画像</button>
+          <span class="saved" id="rel-bmsg"></span>
+        </div>
+      </div>
+    </div>`;
+
+  /* ---------- 记忆：直接用「记忆时间轴」那一套（nj-*），不另造 ----
+     原子条就是 njMemEvent()，容器就是 nj-card + nj-scroll + nj-timeline，
+     按天分组用 nj-tl-group / nj-tl-date。框内上下滑，整页不动。 */
+  const items = (atomsData.items || [])
+    .slice()
+    .sort((a, b) => Number(b.created_at || 0) - Number(a.created_at || 0));
+  const dayGroups = [];
+  items.forEach((row) => {
+    const ts = Number(row.created_at || 0) || Date.now() / 1000;
+    const dk = njDayKey(ts);
+    let g = dayGroups.find((x) => x.key === dk);
+    if (!g) {
+      g = { key: dk, ts, rows: [] };
+      dayGroups.push(g);
+    }
+    g.rows.push(row);
+  });
+  dayGroups.sort((a, b) => b.ts - a.ts);
+
+  const timeline = dayGroups.length
+    ? dayGroups
+        .map(
+          (g) => `<div class="nj-tl-group" data-day="${esc(g.key)}">
+            <div class="nj-tl-date">
+              <b>${esc(njDayLabel(g.ts))}</b>
+              <span>${g.rows.length} 条</span>
+              <em>${esc(njClock(g.ts))}</em>
+            </div>
+            ${g.rows.map(njMemEvent).join("")}
+          </div>`
+        )
+        .join("")
+    : '<div class="nj-empty">这里还没有记忆</div>';
+
+  const sessionItems = `
+    <button class="nj-session ${relSessionId ? "" : "is-on"}" data-sid="">
+      <span class="label">全部会话</span><b>${totalAtoms}</b>
+    </button>
+    ${groups
+      .slice(0, 20)
+      .map(
+        (g) => `<button class="nj-session ${relSessionId === g.session_id ? "is-on" : ""}"
+          data-sid="${esc(g.session_id)}">
+          ${njAvatar(g.session_id, g.session_label || g.session_id, { kind: g.session_kind })}
+          <span class="label">${esc(g.session_label || g.session_id)}</span>
+          <b>${esc(g.count)}</b>
+          <small>${esc(m3When(g.last_at))}</small>
+        </button>`
+      )
+      .join("")}`;
+
+  const memoryBody = `
+    <div class="nj-mem-body rel-mem-body2"
+         style="grid-template-columns:minmax(0,220px) minmax(0,1fr); align-items:stretch;
+                height:clamp(380px, calc(100dvh - 330px), 680px)">
+      <aside class="nj-card nj-session-col" style="height:100%;min-height:0">
+        <div class="nj-card-head"><h3>来源会话</h3><span class="note">${totalAtoms} 条</span></div>
+        <div class="nj-session-list">${sessionItems}</div>
+      </aside>
+      <section class="nj-card nj-timeline-card nj-mem-card" style="height:100%;min-height:0">
+        <div class="nj-card-head">
+          <h3>记忆时间轴</h3>
+          <span class="note" id="rel-tl-count">${items.length} / ${totalAtoms} 条${
+            atomsData.has_more ? " · 滚到底继续加载" : " · 已全部加载"
+          }</span>
+        </div>
+        <div class="nj-seg" id="rel-status" style="margin:0 0 8px">
+          <button data-st="active" class="${relStatusFilter === "active" ? "is-on" : ""}">只看活着的</button>
+          <button data-st="with_archived" class="${relStatusFilter === "with_archived" ? "is-on" : ""}">含归档</button>
+          <button data-st="all" class="${relStatusFilter === "all" ? "is-on" : ""}">全部</button>
+        </div>
+        <div class="nj-scroll nj-mem-scroll" id="rel-tl-scroll">
+          <div class="nj-timeline" id="rel-timeline">${timeline}</div>
+        </div>
+        <div class="nj-scroll-fade"></div>
+      </section>
+    </div>
+    ${atomsData.unread ? `<p class="hint">另有 ${atomsData.unread} 条未读，长夜补读后才显示正文</p>` : ""}`;
+
+  /* ---------- 近期 ----------
+     画像本身就是「她对他的判断」，配上它的更新时间和最近发生的事，
+     放在一起才看得出「这份判断是基于什么、什么时候形成的」。 */
+  const recentAtoms = (atomsData.items || [])
+    .slice()
+    .sort((a, b) => Number(b.created_at || 0) - Number(a.created_at || 0))
+    .slice(0, 20);
+
+  const recentList = recentAtoms.length
+    ? recentAtoms
+        .map(
+          (row) => `<div class="rel-recent-row">
+            <span class="rel-recent-time">${esc(row.created_text || njWhen(row.created_at))}</span>
+            <span class="rel-recent-kind">${esc(m3KindCN(row.kind))}</span>
+            <span class="rel-recent-text">${esc(firstSentence(row.text, 90))}</span>
+          </div>`
+        )
+        .join("")
+    : '<p class="hint">最近没有新记忆</p>';
+
+  const recentBody = `
+    <div class="rel-recent-top">
+      <div class="rel-recent-stat">
+        <span class="k">画像更新于</span>
+        <b>${esc(profile.updated_text || "还没生成")}</b>
+      </div>
+      <div class="rel-recent-stat">
+        <span class="k">依据记忆</span>
+        <b>${(profile.source_atom_ids || []).length || "—"} 条</b>
+      </div>
+      <div class="rel-recent-stat">
+        <span class="k">当前阶段</span>
+        <b>${esc((detail.stage_names || [])[Math.round(Number(aff.stage) || 0)] || label || "—")}</b>
+      </div>
+      <div class="rel-recent-stat">
+        <span class="k">好感度</span>
+        <b>${Math.round(Number(aff.score) || 0)}</b>
+      </div>
+    </div>
+
+    <div class="rel-recent-sum">
+      <div class="rel-recent-sumhead">她心里的样子</div>
+      <p class="profile-summary" style="margin:0">${esc(profile.summary || "这个人还没有画像")}</p>
+      ${words ? `<div class="chip-row" style="margin-top:10px">${words}</div>` : ""}
+    </div>
+
+    ${
+      reflectData && reflectData.text
+        ? `<div class="rel-recent-reflect">
+            <div class="rel-recent-sumhead">每日反思 · ${esc(
+              reflectData.ts ? njWhen(reflectData.ts) : "最近"
+            )}</div>
+            <p class="profile-summary" style="margin:0">${esc(reflectData.text)}</p>
+            <div class="rel-recent-reflect-meta">依据 ${Number(reflectData.count) || 0} 条记忆
+              · 每天凌晨重写一次</div>
+          </div>`
+        : ""
+    }
+
+    <div class="rel-recent-h">最近发生的事 <span>按时间倒序，取最近 ${recentAtoms.length} 条</span></div>
+    <div class="rel-recent-list">${recentList}</div>
+  `;
+
+  view.innerHTML = `
+    <style>
+      .rel-recent-top{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));
+        gap:1px;background:var(--line);border:1px solid var(--line);border-radius:10px;
+        overflow:hidden;margin-bottom:16px}
+      .rel-recent-stat{background:var(--panel);padding:12px 14px;display:flex;
+        flex-direction:column;gap:3px}
+      .rel-recent-stat .k{font-size:11.5px;color:var(--ink-faint)}
+      .rel-recent-stat b{font-size:19px;font-family:var(--v6-mono);font-weight:650;
+        color:var(--ink);line-height:1.25}
+      .rel-recent-sum{background:var(--panel);border:1px solid var(--line);
+        border-radius:10px;padding:14px 16px;margin-bottom:18px}
+      .rel-recent-sumhead{font-size:12px;color:var(--ink-faint);margin-bottom:8px}
+      .rel-recent-reflect{background:var(--panel);border:1px solid var(--line);
+        border-left:3px solid var(--accent);border-radius:0 10px 10px 0;
+        padding:14px 16px;margin-bottom:18px}
+      .rel-recent-reflect-meta{font-size:11px;color:var(--ink-faint);margin-top:9px}
+      .rel-recent-h{display:flex;align-items:baseline;gap:10px;font-size:14px;
+        font-weight:620;color:var(--ink);padding-bottom:8px;
+        border-bottom:1px solid var(--line);margin-bottom:10px}
+      .rel-recent-h span{margin-left:auto;font-size:11.5px;font-weight:400;color:var(--ink-faint)}
+      .rel-recent-row{display:grid;grid-template-columns:96px 64px minmax(0,1fr);
+        gap:12px;align-items:baseline;padding:8px 0;
+        border-bottom:1px solid var(--line-soft);font-size:13px}
+      .rel-recent-row:last-child{border-bottom:0}
+      .rel-recent-time{font-family:var(--v6-mono);font-size:11.5px;color:var(--ink-faint)}
+      .rel-recent-kind{font-size:10.5px;padding:1px 7px;border-radius:999px;
+        color:var(--cb-fish);border:1px solid var(--cb-fish-line);
+        background:var(--cb-fish-soft);text-align:center}
+      .rel-recent-text{color:var(--ink-soft);line-height:1.6;
+        overflow:hidden;text-overflow:ellipsis}
+    </style>
+
+    <div class="m3-hero">
+      ${avatarHtml("user", key, name, "lg")}
+      <div>
+        <b>${esc(name)}</b>
+        <div class="row" style="gap:8px;margin-top:7px;align-items:center">
+          ${relTag(rel, { big: true })}
+          ${stageChip(aff.stage, aff.stage_name)}
+          <span class="hint">${totalAtoms} 条记忆 · ${groups.length} 个会话</span>
+        </div>
+      </div>
+      <div style="margin-left:auto" class="row">
+        <button class="ghost" id="rel-back">回名册</button>
+      </div>
+    </div>
+
+    <div class="m3-tabs">
+      <button class="m3-tab ${tab === "profile" ? "is-on" : ""}" data-rtab="profile">档案 <b>${customDefs.length + 7}</b></button>
+      <button class="m3-tab ${tab === "memory" ? "is-on" : ""}" data-rtab="memory">记忆 <b>${totalAtoms}</b></button>
+      <button class="m3-tab ${tab === "recent" ? "is-on" : ""}" data-rtab="recent">近期</button>
+    </div>
+
+
+    <div id="rel-tab-body">${
+      tab === "profile" ? profileBody : tab === "memory" ? memoryBody : recentBody
+    }</div>`;
+
+  /* ---- 公共绑定 ---- */
+  const back = document.getElementById("rel-back");
+  if (back) back.onclick = () => { relationKey = ""; relSessionId = ""; relDetailTab = "profile"; render(); };
+
+  document.querySelectorAll("[data-rtab]").forEach((btn) => {
+    btn.onclick = () => {
+      if (relDetailTab === btn.dataset.rtab) return;
+      relDetailTab = btn.dataset.rtab;
+      render({ silent: true });
+    };
+  });
+
+  if (tab === "memory") {
+    // 会话切换：跟记忆时间轴一样用 nj-session
+    document.querySelectorAll(".nj-session[data-sid]").forEach((el) => {
+      el.onclick = () => { relSessionId = el.dataset.sid || ""; render({ silent: true }); };
+    });
+    // 三档切换：只看活着的 / 含归档 / 全部
+    document.querySelectorAll("#rel-status [data-st]").forEach((btn) => {
+      btn.onclick = () => {
+        if (relStatusFilter === btn.dataset.st) return;
+        relStatusFilter = btn.dataset.st;
+        render({ silent: true });
+      };
+    });
+
+    // 原子条点一下展开：露出重要度/强度那一行（跟时间轴同一个交互）
+    bindAtomToggle();
+
+    // 滚到底自动续拉，直到这个人所有记忆都出来
+    relAtomState.cursor = atomsData.next_cursor || 0;
+    relAtomState.more = !!atomsData.has_more;
+    relAtomState.loaded = items.length;
+    relAtomState.total = totalAtoms;
+    const scroller = document.getElementById("rel-tl-scroll");
+    if (scroller) {
+      scroller.onscroll = () => {
+        if (!relAtomState.more || relAtomState.loading) return;
+        // 距底 240px 就预加载，别等真到底再转圈
+        if (scroller.scrollTop + scroller.clientHeight < scroller.scrollHeight - 240) return;
+        relLoadMore();
+      };
+    }
+    return;
+  }
+
+  /* ---- 档案页的绑定 ---- */
+  const fieldBox = document.getElementById("rel-field-rows");
+  if (fieldBox) {
+    bindRowEditors(fieldBox, async (id, value) => {
+      const [scope, ...rest] = id.split(":");
+      const k = rest.join(":");
+      if (scope === "f") await post("page/memory/profile/save", { key, fields: { [k]: value } });
+      else await post("page/memory/profile/save", { key, custom_fields: { [k]: value } });
+    });
+    fieldBox.querySelectorAll("[data-del-section]").forEach((btn) => {
+      btn.onclick = async () => {
+        if (!confirm("删掉这个板块？已经写下的内容会保留，只是以后不再自动更新。")) return;
+        try {
+          await post("page/memory/profile/sections/save", { delete_keys: [btn.dataset.delSection] });
+          render({ silent: true });
+        } catch (err) { alert(err.message); }
+      };
+    });
+  }
+
+  const relBox = document.getElementById("rel-rel-rows");
+  if (relBox) {
+    bindRowEditors(relBox, async (id, value) => {
+      const k = id.split(":")[1];
+      await post("page/relation/save", { key, [k]: value });
+    });
+  }
+
+  const addBlock = document.getElementById("rel-add-block");
+  if (addBlock) addBlock.onclick = () => paintNewBlockForm(key);
+  const edit = document.getElementById("rel-edit");
+  if (edit) edit.onclick = () => paintRelationEditor(key, name, rel, relPickerTypes);
+  const unset = document.getElementById("rel-unset");
+  if (unset)
+    unset.onclick = async () => {
+      try { await post("page/relation/delete", { key }); render({ silent: true }); }
+      catch (err) { alert(err.message); }
+    };
+  const build = document.getElementById("rel-build");
+  if (build)
+    build.onclick = async () => {
+      const msg = document.getElementById("rel-bmsg");
+      if (msg) msg.textContent = "生成中…";
+      try { await post("page/memory/profile/build", { key }); render({ silent: true }); }
+      catch (err) { if (msg) msg.textContent = err.message; }
+    };
+}
+
+/* 就地编辑一格板块 */
+function paintBlockEditor(subjectKey, block) {
+  const cards = document.querySelectorAll("[data-block]");
+  let card = null;
+  cards.forEach((el) => {
+    if (el.dataset.block === block.kind + "|" + block.key) card = el;
+  });
+  if (!card) return;
+  card.innerHTML = `
+    <div class="mem-card-head">
+      <span class="mem-kind">${esc(block.title)}</span>
+    </div>
+    <textarea data-box style="width:100%;min-height:76px;box-sizing:border-box;padding:8px 10px;
+      border-radius:var(--radius-sm);background:var(--panel-2);border:1px solid var(--line);
+      color:var(--ink);font:inherit;font-size:14.5px;line-height:1.6">${esc(block.value || "")}</textarea>
+    <div class="row" style="margin-top:8px">
+      <button class="primary" data-save>保存</button>
+      <button class="ghost" data-cancel>取消</button>
+      <span class="saved" data-msg></span>
+    </div>`;
+  const box = card.querySelector("[data-box]");
+  card.querySelector("[data-cancel]").onclick = () => render({ silent: true });
+  card.querySelector("[data-save]").onclick = async () => {
+    const msg = card.querySelector("[data-msg]");
+    const value = box.value || "";
+    const body = { key: subjectKey };
+    // 内置 7 格写 fields，自定义板块写 custom_fields，后端分开收
+    if (block.kind === "field") body.fields = { [block.key]: value };
+    else body.custom_fields = { [block.key]: value };
+    if (msg) msg.textContent = "保存中…";
+    try {
+      await post("page/memory/profile/save", body);
+      render({ silent: true });
+    } catch (err) {
+      if (msg) msg.textContent = err.message;
+    }
+  };
+  if (box) box.focus();
+}
+
+/* 新增一个自定义板块：给它一个标题和一句提示，AI 下次生成画像就会填它 */
+function paintNewBlockForm(subjectKey) {
+  const host = document.getElementById("rel-block-form");
+  if (!host) return;
+  host.innerHTML = `
+    <article class="mem-card" style="margin-top:12px">
+      <div class="mem-card-head"><span class="mem-kind">新增板块</span></div>
+      <div class="kv"><span>标题</span><input id="nb-title" placeholder="比如「说话习惯」" /></div>
+      <div class="kv"><span>让 AI 写什么</span><input id="nb-hint" placeholder="常用的词、语气、标点，举例" /></div>
+      <div class="row" style="margin-top:10px">
+        <button class="primary" id="nb-save">建好</button>
+        <button class="ghost" id="nb-cancel">取消</button>
+        <span class="saved" id="nb-msg"></span>
+      </div>
+    </article>`;
+  const cancel = document.getElementById("nb-cancel");
+  if (cancel) cancel.onclick = () => { host.innerHTML = ""; };
+  const save = document.getElementById("nb-save");
+  if (save)
+    save.onclick = async () => {
+      const msg = document.getElementById("nb-msg");
+      const title = (document.getElementById("nb-title") || {}).value || "";
+      const hint = (document.getElementById("nb-hint") || {}).value || "";
+      if (!title.trim()) {
+        if (msg) msg.textContent = "标题不能空";
+        return;
+      }
+      // key 用时间戳，简单且不会和内置撞
+      const secKey = "s" + Date.now().toString(36);
+      if (msg) msg.textContent = "创建中…";
+      try {
+        await post("page/memory/profile/sections/save", {
+          sections: [{ key: secKey, title: title.trim(), prompt_hint: hint.trim(), sort_order: 50 }],
+        });
+        render({ silent: true });
+      } catch (err) {
+        if (msg) msg.textContent = err.message;
+      }
+    };
+}
+
+
 /* ------------------------------------------------ 等级与遗忘 */
 async function renderPermanentMemory() {
   if (isNightUI() && typeof njPermanentMemory === "function") return njPermanentMemory();
   /* 非夜航皮肤兜底：只读列表 */
   const data = await get("page/memory/list", { level: 0, limit: 200 }).catch(() => ({}));
   const items = data.items || [];
+
   view.innerHTML = `
     <h2 class="sec">永久记忆 · ${items.length} 条</h2>
     <p class="hint">这一档不衰减、不会被淡忘，检索时永远排最前。</p>
@@ -3969,12 +7198,18 @@ async function renderAffinityPage() {
     )
     .join("");
   const ranking = (data.ranking || [])
-    .map(
-      (row, index) =>
-        `<li><span class="mono muted">${index + 1}</span><span class="grow">${esc(
-          row.name || row.subject_key
-        )}</span>${stageChip(row.stage, row.stage_name)}<span class="mono">${Math.round(row.score)}</span></li>`
-    )
+    .map((row, index) => {
+      const uid = esc(row.subject_key || "");
+      const rel = row.rel_label
+        ? relTag(row, { person: row.subject_key })
+        : `<button class="plain rel-tag rel-tag-btn" data-rel="other" data-person="${uid}"
+             title="这个人还没标关系">标关系</button>`;
+      return `<li><span class="mono muted">${index + 1}</span><span class="grow">${esc(
+        row.name || row.subject_key
+      )}</span>${rel}${stageChip(row.stage, row.stage_name)}<span class="mono">${Math.round(
+        row.score
+      )}</span></li>`;
+    })
     .join("");
   view.innerHTML = `
     <section class="cfg-group">
@@ -4028,6 +7263,13 @@ async function renderAffinityPage() {
       }
       render();
     };
+  // 榜单上那个关系标：点一下直接跳这个人的档案页
+  view.querySelectorAll("[data-person]").forEach((el) => {
+    el.onclick = (ev) => {
+      ev.stopPropagation();
+      jumpToPerson(el.dataset.person);
+    };
+  });
 }
 
 /* ------------------------------------------------ 头像 */

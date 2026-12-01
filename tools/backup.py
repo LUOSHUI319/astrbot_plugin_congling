@@ -29,7 +29,9 @@ BACKUP_ROOT = Path(r"E:\AI工作区\congling_backups")
 MAX_BACKUPS = 3
 
 # 不备份的东西：缓存、临时文件、编辑器垃圾
-EXCLUDE_DIRS = {"__pycache__", ".git", ".idea", ".vscode", "node_modules"}
+# data/ 必须排除：那是 AstrBot 按 cwd 建的运行期目录（cmd_config.json、t2i_templates、
+# plugin_data/.../congling.db），几 MB 的真实记忆库备份进去只会挤掉有用的版本。
+EXCLUDE_DIRS = {"__pycache__", ".git", ".idea", ".vscode", "node_modules", "data", "temp"}
 EXCLUDE_SUFFIX = {".pyc", ".pyo", ".log", ".tmp", ".bak"}
 
 

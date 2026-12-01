@@ -21,10 +21,11 @@
       },
       "platforms": {
         "description": "生效平台",
-        "hint": "默认只对 aiocqhttp（OneBot v11）生效",
+        "hint": "aiocqhttp = QQ（OneBot v11）；webchat = 内置对话页。两个都默认生效，只留一个就只对那个平台起作用",
         "type": "list",
         "default": [
-          "aiocqhttp"
+          "aiocqhttp",
+          "webchat"
         ]
       },
       "extra_admins": {
@@ -382,6 +383,18 @@
         "type": "int",
         "default": 30
       },
+      "min_extract_turns": {
+        "description": "至少攒够几轮对话才抽取",
+        "hint": "和「累计多少条触发抽取」是两道门，谁先满足都算。太低会抽出半句话，太高会漏掉短对话。至少 2",
+        "type": "int",
+        "default": 4
+      },
+      "max_atoms_per_extract": {
+        "description": "一次最多抽几条记忆",
+        "hint": "单次抽取的封顶条数。调大能一次记更多，但容易把一句话拆成好几条碎片",
+        "type": "int",
+        "default": 10
+      },
       "inject_top_k": {
         "description": "注入记忆条数",
         "type": "int",
@@ -447,6 +460,23 @@
             "type": "bool",
             "default": true,
             "hint": "打开后可以在记忆库里直接改某条的等级，改完不会被模型覆盖"
+          },
+          "tag_weights": {
+            "description": "标签权重覆盖",
+            "hint": "标签 → 权重 的自由映射，用来压或抬某类标签对最终等级的影响。内置九项：identity=4 promise=1 user_stress=1 taboo=0 emotion_high=1 routine=2 transient=1 preference=4 milestone=5。留空＝沿用内置权重。写错键名不会报错，只会静默不生效，改完记得看等级有没有变",
+            "type": "dict",
+            "default": {
+              "identity": 4,
+              "promise": 1,
+              "user_stress": 1,
+              "taboo": 0,
+              "emotion_high": 1,
+              "routine": 2,
+              "transient": 1,
+              "preference": 4,
+              "milestone": 5
+            },
+            "invisible": true
           }
         }
       },
@@ -521,6 +551,14 @@
               "交心"
             ]
           },
+          "stage_names_overrides": {
+            "description": "按关系换一套阶段名",
+            "type": "list",
+            "default": [
+              "partner|陌生|心动|暧昧|恋人|热恋|命定"
+            ],
+            "hint": "格式：关系key|六个阶段名，竖线分隔，一行一个。没列的用上面那一套。只改显示，不改分数和门槛"
+          },
           "stage_thresholds": {
             "description": "阶段门槛分数（6 项）",
             "type": "list",
@@ -585,8 +623,95 @@
             "description": "关键词上限",
             "type": "int",
             "default": 32
+          },
+          "min_stage_ignore_relation": {
+            "description": "手动设了关系的人不受门槛限制",
+            "type": "bool",
+            "default": false,
+            "hint": "默认关。门槛可调、又能一键补生成，就不给关系开后门了；想让手标关系的人免门槛再打开"
+          },
+          "max_profiles": {
+            "description": "最多保留几份画像",
+            "type": "int",
+            "default": 30,
+            "hint": "超过上限时先淘汰好感最低、最久没更新的"
+          },
+          "update_interval_hours": {
+            "description": "自动更新画像的间隔（小时）",
+            "type": "int",
+            "default": 24,
+            "hint": "6-720 小时。手动生成不受间隔限制"
+          },
+          "update_max_per_round": {
+            "description": "每轮最多更新几份",
+            "type": "int",
+            "default": 5,
+            "hint": "串行调模型，一轮别太多，不然维护会跑很久"
+          },
+          "max_custom_sections": {
+            "description": "自定义板块数量上限",
+            "type": "int",
+            "default": 12
           }
         }
+      },
+      "relation": {
+        "description": "人物关系",
+        "hint": "人手动写的关系，和好感度分开：好感度是温度计会自己变，这里是户口本只有你能改",
+        "type": "object",
+        "items": {
+          "enabled": {
+            "description": "启用人物关系",
+            "type": "bool",
+            "default": true
+          },
+          "types": {
+            "description": "关系类型与人数上限",
+            "type": "list",
+            "default": [
+              "partner|恋人|1",
+              "family|家人|6",
+              "best_friend|挚友|3",
+              "friend|朋友|20",
+              "colleague|同事|20",
+              "mentor|师徒|4",
+              "rival|对手|5",
+              "acquaintance|点头之交|50",
+              "other|其他|0"
+            ],
+            "hint": "格式：key|显示名|人数上限（0 = 不限），一行一个。选「其他」时可以在面板上手填关系名"
+          },
+          "inject_prompt": {
+            "description": "把关系写进提示词",
+            "type": "bool",
+            "default": true,
+            "hint": "只注入当前对话那一个人的一条，不会把人脉表整个塞进去"
+          },
+          "max_prompt_chars": {
+            "description": "关系提示词字数上限",
+            "type": "int",
+            "default": 120,
+            "hint": "超了截断。关系这段每轮都要进上下文，字数要抠"
+          },
+          "auto_friend_score": {
+            "description": "好感到了就自动记为朋友",
+            "type": "float",
+            "default": 450.0,
+            "hint": "默认 450，正好是「朋友」那一档的门槛。只对还没标过关系的人生效，手标过的一律不碰。填 0 关闭自动"
+          },
+          "promote_to_permanent_core": {
+            "description": "关系标签参与永久记忆判定",
+            "type": "bool",
+            "default": false,
+            "hint": "默认关：永久记忆仍按好感度判定（≥600 或排行榜前三位）。打开才会把关系人并入核心名单"
+          }
+        }
+      },
+      "profile_inject_in_group": {
+        "description": "群里也注入用户画像",
+        "hint": "关掉只在私聊注入画像。群聊人多时打开，可能让模型把某个人的画像说给全群听",
+        "type": "bool",
+        "default": false
       },
       "cross_session_recall": {
         "description": "允许跨会话检索",
@@ -920,6 +1045,122 @@
         "hint": "检测到 reply_delay 在跑时停止包装 event.send",
         "type": "bool",
         "default": true
+      },
+      "yield_emotion": {
+        "description": "情绪状态让位",
+        "hint": "检测到「鱼的心」在跑时，不再按钟点说「你有点困」这类时段状态，交给它的九维疲惫。只让出这一句，人格/关系/场景/工具全部照旧。",
+        "type": "bool",
+        "default": true
+      }
+    }
+  },
+  "collab": {
+    "description": "跨插件协作",
+    "hint": "和本机其他拟人/情绪插件（如「鱼的心」）的分工。改动即时生效，刷新页面即可看到状态。",
+    "type": "object",
+    "items": {
+      "enabled": {
+        "description": "启用协作",
+        "type": "bool",
+        "default": true
+      },
+      "accept_peer_send": {
+        "description": "接受外部代发请求",
+        "hint": "允许「鱼的心」把它的主动消息交给本插件发送，从而套用同一套守卫与分句（去 emoji、去句末句号、拆条）。关掉则它自己发，风格会和回复不一致。",
+        "type": "bool",
+        "default": true
+      },
+      "emotion_gate": {
+        "description": "让情绪影响工具",
+        "hint": "开启后，生气/回避时不会去发说说、换头像；太累时查天气、翻网页会降概率拒答。只影响少数几项，其余工具不受影响；读不到对方情绪时一律放行。",
+        "type": "bool",
+        "default": false
+      },
+      "authority_proactive": {
+        "description": "主动开口归属",
+        "hint": "仅记录意图供面板展示；实际以两边各自的 enabled 为准。",
+        "type": "string",
+        "options": [
+          "fish",
+          "congling",
+          "off"
+        ],
+        "default": "fish"
+      },
+      "authority_state_line": {
+        "description": "状态自述归属",
+        "hint": "仅记录意图供面板展示；实际是否让位看「兼容性 → 情绪状态让位」。",
+        "type": "string",
+        "options": [
+          "fish",
+          "congling",
+          "off"
+        ],
+        "default": "fish"
+      },
+      "authority_memory": {
+        "description": "长期记忆归属",
+        "hint": "鱼的心不提供独立记忆，所以没有 fish 这个选项。",
+        "type": "string",
+        "options": [
+          "congling",
+          "off"
+        ],
+        "default": "congling"
+      },
+      "authority_expression": {
+        "description": "表达分流归属",
+        "hint": "选从绫时，鱼的主动消息会走本插件的守卫与分句。",
+        "type": "string",
+        "options": [
+          "congling",
+          "fish"
+        ],
+        "default": "congling"
+      },
+      "authority_tools": {
+        "description": "工具能力归属",
+        "type": "string",
+        "options": [
+          "congling",
+          "off"
+        ],
+        "default": "congling"
+      },
+      "authority_sleep": {
+        "description": "作息归属",
+        "hint": "仅记录意图供面板展示；实际以两边各自的 enabled 为准。",
+        "type": "string",
+        "options": [
+          "fish",
+          "congling",
+          "off"
+        ],
+        "default": "fish"
+      }
+    }
+  },
+  "admin": {
+    "description": "群管理",
+    "hint": "禁言 / 撤回 / 进群欢迎。这三个原来都是独立插件，现在原生自带；每个群的欢迎语可以在面板「协作 → 群管」里单独改。",
+    "type": "object",
+    "items": {
+      "welcome_enabled": {
+        "description": "进群欢迎",
+        "type": "bool",
+        "default": true
+      },
+      "welcome_image": {
+        "description": "发欢迎卡片",
+        "hint": "用 PIL 画一张欢迎图，出图失败会自动退回纯文字。",
+        "type": "bool",
+        "default": true
+      },
+      "welcome_text": {
+        "description": "默认欢迎语",
+        "hint": "留空用内置那段。{nickname} 会替换成新成员的群昵称。单个群可以覆盖它。",
+        "type": "text",
+        "default": ""
       }
     }
   },

@@ -21,7 +21,7 @@ from typing import Any
 from astrbot.api import logger
 from .exc import exc_brief
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 _SCHEMA = [
     """
@@ -272,6 +272,49 @@ _SCHEMA = [
     "CREATE INDEX IF NOT EXISTS idx_proactive_at ON proactive_log(persona_id, at)",
     # 未爬记忆查询走这条索引，别让记忆库翻全表
     "CREATE INDEX IF NOT EXISTS idx_atom_unread ON mem_atom(persona_id, unread, status)",
+    # ---- 1.4.0 人物关系（第 12 条）----
+    # 人工设定的关系。和 affinity 分工：那边是温度计（自己会涨会落），
+    # 这里是户口本（人写的，除非人改否则不动）。
+    """
+    CREATE TABLE IF NOT EXISTS mem_relation(
+        persona_id TEXT DEFAULT 'ling',
+        user_id TEXT NOT NULL,
+        rel_types TEXT DEFAULT '[]',
+        primary_type TEXT DEFAULT 'friend',
+        custom_label TEXT DEFAULT '',
+        my_call TEXT DEFAULT '',
+        their_call TEXT DEFAULT '',
+        tone TEXT DEFAULT '',
+        boundary TEXT DEFAULT '',
+        affinity_floor REAL DEFAULT NULL,
+        freeze_affinity INTEGER DEFAULT 0,
+        pinned INTEGER DEFAULT 0,
+        note TEXT DEFAULT '',
+        source TEXT DEFAULT 'manual',
+        created_at INTEGER DEFAULT 0,
+        updated_at INTEGER DEFAULT 0,
+        PRIMARY KEY(persona_id, user_id)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_relation_type ON mem_relation(persona_id, primary_type)",
+    # ---- 1.4.0 自定义画像板块（第 13 条）----
+    # 只存「用户自己加的板块定义」，五个内置板块由代码提供 stable key，不入库，
+    # 免得升级时重建定义、覆盖用户改过的标题。
+    """
+    CREATE TABLE IF NOT EXISTS mem_profile_section(
+        persona_id TEXT DEFAULT 'ling',
+        section_key TEXT NOT NULL,
+        title TEXT DEFAULT '',
+        prompt_hint TEXT DEFAULT '',
+        source TEXT DEFAULT 'profile',
+        sort_order INTEGER DEFAULT 0,
+        enabled INTEGER DEFAULT 1,
+        created_at INTEGER DEFAULT 0,
+        updated_at INTEGER DEFAULT 0,
+        PRIMARY KEY(persona_id, section_key)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_section_order ON mem_profile_section(persona_id, enabled, sort_order)",
 ]
 
 
@@ -381,6 +424,16 @@ class Store:
                     self._conn.execute(stmt)
         except Exception as exc:
             raise RuntimeError("msg_archive migration failed") from exc
+        # mem_profile 补 custom_fields：自定义画像板块的内容存这儿。
+        # 内置五个板块仍走老的 fields，不动它——旧数据、旧前端、导出都还认那个结构。
+        try:
+            prof_cols = {row[1] for row in self._conn.execute("PRAGMA table_info(mem_profile)")}
+            if "custom_fields" not in prof_cols:
+                self._conn.execute(
+                    "ALTER TABLE mem_profile ADD COLUMN custom_fields TEXT DEFAULT '{}'"
+                )
+        except Exception as exc:
+            raise RuntimeError("mem_profile migration failed") from exc
         if "mem_level" not in columns:
             self._backfill_levels()
         self._migrate_refs(current)

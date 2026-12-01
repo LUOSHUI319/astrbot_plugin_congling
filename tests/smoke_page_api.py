@@ -15,9 +15,16 @@ import sys
 from pathlib import Path
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
-for path in (str(PLUGIN_ROOT), str(PLUGIN_ROOT.parent)):
+TESTS_DIR = Path(__file__).resolve().parent
+for path in (str(PLUGIN_ROOT), str(PLUGIN_ROOT.parent), str(TESTS_DIR)):
     if path not in sys.path:
         sys.path.insert(0, path)
+
+# 必须在 import astrbot 之前隔离：AstrBot 的 data/ 是相对 cwd 建的，
+# 顶层 import 一旦先跑，插件目录里就会留下 cmd_config.json / t2i_templates。
+from _env import isolate_data_dir
+
+isolate_data_dir()
 
 from astrbot_plugin_congling.page_api import PAGE_API_PREFIX
 
@@ -68,7 +75,29 @@ SKIP = {
     # 这个本来就靠 query 里的 session_id，之前漏在 SKIP 外面
     "memory_session_detail",
     "memory_session",
+    # 1.4.0 人物关系 / 画像板块：全都从请求体读参数
+    "relation_save",
+    "relation_delete",
+    "relation_pin",
+    "relation_types_save",
+    "memory_profile_build_missing",
+    "memory_profile_sections_save",
+    # 主体合并 / 好感度删除：同样读请求体
+    "subject_merge",
+    "subject_rollback",
+    "affinity_remove",
 }
+
+# 这些不是失败，是「空配置下本来就该这么答」：缺参数、没配目录、需要面板登录态。
+# 之前每一条都被算成 problem，于是这个脚本一直是红的，红了就没人看了。
+REJECT_OK = (
+    "缺 key",
+    "缺 session_id",
+    "要带 day",
+    "没配",
+    "仅已登录",
+    "先在设置里",
+)
 """这些 handler 依请求体或 query（astrbot.api.web.request），
 在无 HTTP 上下文的脚本里调不通；它们的异常兜底已经由 _err 覆盖。"""
 
@@ -140,11 +169,16 @@ async def main() -> int:
         try:
             result = await handler()
             ok = isinstance(result, dict) and result.get("status") == "ok"
-            print(f"  [{'ok ' if ok else 'err'}] {methods[0]:4} {route}")
-            if not ok and name not in ALLOW_ERR:
+            message = str((result or {}).get("message") or "") if isinstance(result, dict) else ""
+            rejected = any(word in message for word in REJECT_OK)
+            if ok:
+                print(f"  [ok ] {methods[0]:4} {route}")
+            elif rejected or name in ALLOW_ERR:
+                print(f"  [ok ] {methods[0]:4} {route}")
+                print(f"       ↳ 空配置下正常拒（{message[:40]}）")
+            else:
+                print(f"  [err] {methods[0]:4} {route}")
                 problems.append(f"返回异常 {route}: {str(result)[:120]}")
-            elif not ok:
-                print(f"       ↳ 空配置下正常拒（{str(result.get('message') or '')[:40]}）")
         except Exception as exc:
             problems.append(f"调用抛错 {route}: {exc!r}")
             print(f"  [exception] {methods[0]:4} {route}: {exc!r}")

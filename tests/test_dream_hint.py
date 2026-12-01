@@ -181,7 +181,6 @@ class DreamHintTests(unittest.IsolatedAsyncioTestCase):
         self.night.crawler.mark_read = AsyncMock(return_value=1)
         self.night.crawler.mark_crawled = AsyncMock()
         self.night.need_crawl = AsyncMock(return_value=1)
-        self.cfg._raw["night"]["crawl_announce"] = "off"
         await self.night.take_crawl_line("g")
         await self.night.state.wake_now()
         self.assertNotIn(DREAM, self.hint())

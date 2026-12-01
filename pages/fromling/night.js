@@ -1,4 +1,4 @@
-/* 夜航手账渲染层 · 由 night-part1/2/3 合成，勿分开改 */
+﻿/* 夜航手账渲染层 · 由 night-part1/2/3 合成，勿分开改 */
 /* ⚠ index.html 实际加载的是 night.1029c.js。改完本文件必须同步：
       Copy-Item night.js night.1029c.js */
 /* ==================================================================
@@ -357,11 +357,15 @@ async function njOverview() {
     capability: "能力", models: "模型", qqext: "QQ 扩展", page_api: "页面接口", perception: "感知",
   };
 
+  /* 协作卡片的徽标直接反映"鱼的心有没有在跑"，不用点进去就知道本机什么状态 */
+  const peerOn = !!((state.compat || {}).present || {})["astrbot_plugin_fish_heart"];
   const entries = [
     ["persona", "人格", "人设来源、说话方式", "i-user", ""],
     ["behavior", "行为", "回不回、怎么分句", "i-slide", ""],
     ["memory", "记忆", "记什么、忘多少", "i-book", "gold"],
     ["night", "长夜", "作息、精力、梦境", "i-moon", "violet"],
+    ["diary", "日记", "她每天自己写的一段", "i-clock", "violet"],
+    ["collab", "协作", peerOn ? "鱼的心 · 已接入" : "和别的插件怎么分工", "i-grid", "gold"],
     ["tools", "工具", "能查什么、限流", "i-tool", ""],
     ["qq", "QQ", "签名、名片、空间", "i-chat", "gold"],
   ]
@@ -452,7 +456,7 @@ async function njOverview() {
 
     <div class="nj-cols">
       <div>
-        <div class="nj-head"><h2>各板块</h2><em>六块</em><span>点进去改</span></div>
+        <div class="nj-head"><h2>各板块</h2><em>八块</em><span>点进去改</span></div>
         <div class="nj-grid">${entries}</div>
 
         <div class="nj-head"><h2>最近决策</h2><span>她为什么这么回</span></div>
@@ -1863,6 +1867,13 @@ async function njAffinityPage() {
           (row) => `<li data-aff-key="${esc(row.subject_key)}">
             ${njAvatar(row.subject_key, row.name || row.subject_key)}
             <span class="grow">${esc(row.name || row.subject_key)}</span>
+            ${
+              row.rel_label
+                ? `<button type="button" class="rel-jump" data-person="${esc(row.subject_key)}"
+                     title="点开这个人的档案">${esc(row.rel_label)}</button>`
+                : `<button type="button" class="rel-jump rel-jump-empty" data-person="${esc(row.subject_key)}"
+                     title="这个人还没标关系">标关系</button>`
+            }
             <span class="nj-stage">${esc(row.stage_name || "陌生")}</span>
             <b class="aff-score">${Math.round(Number(row.score) || 0)}</b>
             <span class="aff-ops">
@@ -1975,6 +1986,14 @@ async function njAffinityPage() {
         njToast(err.message || "删除失败", "err");
         btn.disabled = false;
       }
+    };
+  });
+
+  // 关系标：点一下跳到那个人的人物页
+  view.querySelectorAll("[data-person]").forEach((el) => {
+    el.onclick = (ev) => {
+      ev.stopPropagation();
+      jumpToPerson(el.dataset.person);
     };
   });
 
@@ -3084,15 +3103,35 @@ async function njTools() {
   items.forEach((row) => {
     groups[row.group || "其它"] = (groups[row.group || "其它"] || 0) + 1;
   });
-  const rows = items
+  /* 按分组归拢，卡片呈现——表格一列到底看不出能力之间的关系 */
+  const groupList = [];
+  const gIndex = {};
+  items.forEach((row) => {
+    const g = row.group || "其它";
+    if (!(g in gIndex)) { gIndex[g] = { name: g, rows: [] }; groupList.push(gIndex[g]); }
+    gIndex[g].rows.push(row);
+  });
+  const usableCount = items.filter((r) => r.available).length;
+
+  const capCard = (row) => `<div class="nj-cap${row.available ? "" : " is-off"}">
+    <div class="nj-cap-h">
+      <b>${esc(row.name)}</b>
+      <span class="nj-cap-st ${row.available ? "ok" : "off"}">${row.available ? "✓ 可用" : "× 已关闭"}</span>
+    </div>
+    <p>${esc(firstSentence(row.description, 80))}</p>
+    <div class="nj-cap-f">
+      <span>${esc(row.calls || 0)} 次</span>
+      ${row.errors ? `<span class="warn">失败 ${esc(row.errors)}</span>` : ""}
+      <span>${esc(Math.round(Number(row.avg_ms) || 0))}ms</span>
+    </div>
+  </div>`;
+
+  const capBlocks = groupList
     .map(
-      (row) => `<tr>
-        <td class="name">${esc(row.name)}</td>
-        <td class="num">${esc(row.group)}</td>
-        <td class="txt">${esc(firstSentence(row.description, 46))}</td>
-        <td class="num">${esc(row.calls || 0)} / ${esc(row.errors || 0)} · ${esc(Math.round(Number(row.avg_ms) || 0))}ms</td>
-        <td style="text-align:right"><button class="nj-btn tiny" data-test="${esc(row.name)}">试跑</button></td>
-      </tr>`
+      (g) => `<div class="nj-head" style="margin-top:18px"><h2>${esc(g.name)}</h2>
+        <em>${g.rows.length} 项</em>
+        <span>可用 ${g.rows.filter((r) => r.available).length}</span></div>
+        <div class="nj-caps">${g.rows.map(capCard).join("")}</div>`
     )
     .join("");
 
@@ -3119,40 +3158,30 @@ async function njTools() {
     ${configCard(pickGroup(settings, "capability"), { title: "实用能力", desc: "分组决定开放哪些能力；限流是每会话每分钟的次数上限" })}
     ${pageActions("保存工具设置")}
 
-    <div class="nj-head"><h2>已注册能力</h2><em>${items.length} 个</em><span>${Object.keys(groups).map((k) => `${k} ${groups[k]}`).join(" · ")}</span></div>
-    ${
-      items.length
-        ? `<section class="nj-card" style="padding:14px 18px"><table class="nj-table">
-            <thead><tr><th>名称</th><th>分组</th><th>说明</th><th>调用 / 失败 / 耗时</th><th></th></tr></thead>
-            <tbody>${rows}</tbody></table></section>`
-        : '<div class="nj-empty">能力模块未启用</div>'
-    }
+    <div class="nj-head"><h2>能力一览</h2><em>${items.length} 项</em><span>可用 ${usableCount}</span></div>
+    ${items.length ? capBlocks : '<div class="nj-empty">能力模块未启用</div>'}
+    <p class="nj-note" style="margin-top:14px">这里只展示能力做了什么、能不能用。想试跑就去聊天里让它调用。</p>
+
+    <style>
+      .nj-caps{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}
+      .nj-cap{background:var(--nj-surface);border:1px solid var(--nj-line-2);
+        border-radius:12px;padding:14px 16px;display:flex;flex-direction:column;gap:6px}
+      .nj-cap.is-off{background:var(--nj-surface-2);opacity:.75}
+      .nj-cap-h{display:flex;align-items:baseline;gap:8px}
+      .nj-cap-h b{font-size:13.5px;color:var(--nj-ink);font-family:var(--nj-mono)}
+      .nj-cap-st{margin-left:auto;font-size:11px;white-space:nowrap}
+      .nj-cap-st.ok{color:var(--nj-accent)}
+      .nj-cap-st.off{color:var(--nj-ink-3)}
+      .nj-cap p{margin:0;font-size:12px;color:var(--nj-ink-2);line-height:1.6}
+      .nj-cap-f{display:flex;gap:10px;font-size:11px;color:var(--nj-ink-3);
+        padding-top:6px;border-top:1px solid var(--nj-line)}
+      .nj-cap-f .warn{color:var(--nj-rose)}
+    </style>
   `;
 
   njBindSettings(view);
-  view.querySelectorAll("[data-test]").forEach((btn) => {
-    btn.onclick = async () => {
-      const raw = prompt(`${btn.dataset.test} 参数（JSON，可留空）`, "{}");
-      if (raw == null) return;
-      let params = {};
-      try {
-        params = raw.trim() ? JSON.parse(raw) : {};
-      } catch (err) {
-        njToast("JSON 格式不对", "err");
-        return;
-      }
-      btn.disabled = true;
-      try {
-        const result = await post("page/tools/test", { name: btn.dataset.test, params });
-        njToast(`${result.ok ? "成功" : "失败"} · ${result.elapsed}s${result.cached ? "（缓存）" : ""}\n\n${result.text || result.error || ""}`, "err");
-      } catch (err) {
-        njToast(err.message, "err");
-      } finally {
-        btn.disabled = false;
-      }
-    };
-  });
 }
+
 
 /* ------------------------------------------------------------ QQ */
 async function njQQ() {
@@ -3163,6 +3192,46 @@ async function njQQ() {
   const modeText = { auto: "自动", builtin: "内置", off: "关闭" };
   const canWrite = !!qzone.write_allowed;
 
+  /* 按「要不要 cookie」分区铺卡片，每张卡挂一个开关 */
+  const qe = settings.qq_extra || {};
+  const flag = (k) => !!qe[k];
+  const qqCard = (opt) => {
+    const live = flag(opt.key);
+    return `<div class="nj-cap${live ? " is-on" : ""}">
+      <div class="nj-cap-h">
+        <b>${esc(opt.title)}</b>
+        <span class="nj-cap-st ${live ? "ok" : "off"}">${live ? "✓ 已开" : "× 已关"}</span>
+      </div>
+      <p>${esc(opt.desc)}</p>
+      <div class="nj-cap-f"><span>${esc(opt.meta || "")}</span></div>
+      <button class="nj-btn tiny nj-qq-tg${live ? " is-on" : ""}"
+        data-qq-key="${esc(opt.key)}" data-qq-on="${live ? "1" : "0"}"
+        style="margin-top:6px;width:100%">${live ? "关闭" : "开启"}</button>
+    </div>`;
+  };
+  const qqSection = (title, hint, list) =>
+    `<div class="nj-head" style="margin-top:18px"><h2>${esc(title)}</h2><span>${esc(hint)}</span></div>
+     <div class="nj-caps">${list.map(qqCard).join("")}</div>`;
+  const qqBasic = qqSection("基础能力", "不碰 cookie，随时能用", [
+    { key: "avatar_auto_change", title: "头像更换", desc: "允许她自己换头像",
+      meta: `每天最多 ${qe.avatar_daily_limit ?? 3} 次 · 不碰 cookie` },
+    { key: "signature_auto_update", title: "个性签名", desc: "心情变了会自己改签名",
+      meta: "协议端直接改 · 不碰 cookie" },
+    { key: "poke_enabled", title: "戳一戳", desc: "被人戳了有反应",
+      meta: qe.poke_antipoke ? "反戳已开" : "只回应不反戳" },
+  ]);
+  const qqSpace = qqSection("空间说说", auth.ok ? "登录态已就绪" : "缺登录态，这组用不了", [
+    { key: "qzone_allow_write", title: "允许写空间", desc: "关着的话发说说、评论、点赞全都不动",
+      meta: auth.ok ? "登录态已就绪" : "⚠ 还没有登录态" },
+    { key: "qzone_auto_post", title: "每日自动发", desc: "按心情自己发一条说说",
+      meta: `每天 ${qe.qzone_daily_min ?? 1}–${qe.qzone_daily_max ?? 2} 条` },
+    { key: "qzone_feed_browse", title: "刷好友动态", desc: "会主动去看别人最近发了什么",
+      meta: `每天最多 ${qe.qzone_feed_browse_max ?? 3} 次` },
+  ]);
+  const qqOther = qqSection("其他", "独立开关", [
+    { key: "profile_card_enabled", title: "资料卡", desc: "需要时生成一张用户资料卡",
+      meta: "不碰 cookie" },
+  ]);
   const cells = [
     ["模式", esc(modeText[qzone.mode] || qzone.mode || "—")],
     ["登录态", auth.ok ? `<span class="nj-chip on">已就绪 · ${esc(auth.uin)}</span>` : '<span class="nj-chip rose">未获取</span>'],
@@ -3188,11 +3257,50 @@ async function njQQ() {
         { label: "外部插件", value: qzone.external ? "已装" : "未装" },
       ],
     })}
-    <div class="nj-head" style="margin-top:22px"><h2>QQ 扩展设置</h2><span>签名、名片、空间</span></div>
-    ${configCard(pickGroup(settings, "qq_extra"), { title: "QQ 扩展", desc: "发说说需要先打开写权限；空间访问靠协议端的登录态，不用另外装插件" })}
+    ${qqBasic}
+    ${qqSpace}
+    ${qqOther}
+
+    <div class="nj-head" style="margin-top:22px"><h2>扩展设置</h2>
+      <span>上面那些开关之外的细项都在这里</span></div>
+    <div class="nj-cfgwrap">
+      ${configCard(pickGroup(settings, "qq_extra"), {
+        title: "详细参数",
+        desc: "上面开关之外的细项都在这里，全部铺开、不用展开",
+        expandAll: true,
+        exclude: ["qzone_allow_write", "qzone_auto_post", "qzone_feed_browse",
+                  "avatar_auto_change", "signature_auto_update", "poke_enabled",
+                  "profile_card_enabled"],
+      })}
+    </div>
     ${pageActions("保存 QQ 设置")}
 
-    <div class="nj-head"><h2>空间状态</h2><span>${qzone.note ? esc(qzone.note) : "签名 / 名片 / 说说"}</span></div>
+    <style>
+      .nj-caps{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}
+      .nj-cap{background:var(--nj-surface);border:1px solid var(--nj-line-2);
+        border-radius:12px;padding:14px 16px;display:flex;flex-direction:column;gap:6px}
+      .nj-cap.is-on{border-color:var(--nj-accent)}
+      .nj-cap.is-off{background:var(--nj-surface-2);opacity:.75}
+      .nj-cap-h{display:flex;align-items:baseline;gap:8px}
+      .nj-cap-h b{font-size:13.5px;color:var(--nj-ink)}
+      .nj-cap.is-on .nj-cap-h b{color:var(--nj-accent)}
+      .nj-cap-st{margin-left:auto;font-size:11px;white-space:nowrap}
+      .nj-cap-st.ok{color:var(--nj-accent)}
+      .nj-cap-st.off{color:var(--nj-ink-3)}
+      .nj-cap p{margin:0;font-size:12px;color:var(--nj-ink-2);line-height:1.6}
+      .nj-cap-f{display:flex;gap:10px;font-size:11px;color:var(--nj-ink-3);
+        padding-top:6px;border-top:1px solid var(--nj-line)}
+      /* 扩展设置也做成卡片：外面那层 .cfg-group 本来是裸表单 */
+      .nj-cfgwrap .cfg-group{background:var(--nj-surface);border:1px solid var(--nj-line-2);
+        border-radius:12px;padding:16px 18px;margin:0}
+      .nj-cfgwrap .cfg-head h3{font-size:14px;color:var(--nj-ink)}
+      .nj-cfgwrap .cfg-head p{font-size:12px;color:var(--nj-ink-3)}
+      .nj-cfgwrap .adv{margin-top:10px;border-top:1px solid var(--nj-line);padding-top:10px}
+      .nj-qq-tg{cursor:pointer}
+      .nj-qq-tg.is-on{opacity:.75}
+    </style>
+
+    <div class="nj-head"><h2>空间登录态</h2><span>${qzone.note ? esc(qzone.note) : "签名 / 名片 / 说说"}</span></div>
     <div class="nj-cells">${cells}</div>
 
     <div class="nj-head"><h2>看谁的空间</h2><span>留空 = 我自己</span></div>
@@ -3222,6 +3330,23 @@ async function njQQ() {
   `;
 
   njBindSettings(view);
+
+  /* 卡片上的开关：直接写配置，写完重画这一页 */
+  view.querySelectorAll("[data-qq-key]").forEach((btn) => {
+    btn.onclick = async () => {
+      const key = btn.dataset.qqKey;
+      const cur = btn.dataset.qqOn === "1";
+      btn.disabled = true;
+      try {
+        await post("settings/save", { changes: { [`qq_extra.${key}`]: !cur } });
+        njToast(!cur ? "已开启" : "已关闭", "ok");
+        await njQQ();
+      } catch (err) {
+        njToast(err.message || "没改上", "err");
+        btn.disabled = false;
+      }
+    };
+  });
 
   const msg = document.getElementById("nj-qz-msg");
   const feed = document.getElementById("nj-qz-feed");
@@ -3297,6 +3422,171 @@ async function njQQ() {
   };
 }
 
+/* ------------------------------------------------------------ 系统 */
+/* 原先这个函数在删一段废弃代码时被整块切掉了，这里按 renderSystem 的功能
+   重建，外壳换成夜间那套（nj-head / nj-card / nj-chip）。 */
+async function njSystem() {
+  njShell();
+  njTitle("13");
+
+  const settings = await loadSettings();
+  const admins = await get("page/admins").catch(() => ({}));
+  const compat = settings.compat || { yield: {}, present: {} };
+  const present = Object.keys(compat.present || {});
+
+  let mmx = null;
+  try {
+    const ov = await get("page/overview");
+    mmx = ov.mmx || null;
+  } catch (err) {
+    mmx = null;
+  }
+
+  const basicGroup = pickGroup(settings, "basic");
+  const basicForCard = basicGroup
+    ? {
+        ...basicGroup,
+        items: basicGroup.items.filter(
+          (item) => !["extra_admins", "include_group_role"].includes(item.key)
+        ),
+      }
+    : null;
+
+  const astrBotList = admins.astrbot || [];
+  const effective = admins.effective || [];
+  const extraList = admins.extra || [];
+
+  const chip = (text, tone) =>
+    `<span class="nj-chip${tone ? " " + tone : ""}">${esc(text)}</span>`;
+
+  const compatCells = ["humanize", "memory", "rhythm"]
+    .map((key) => {
+      const yielded = !!(compat.yield && compat.yield[key]);
+      return `<div class="nj-cell">
+        <div class="k">${esc(key)}</div>
+        <div class="v">${chip(yielded ? "让位" : "本插件负责", yielded ? "gold" : "on")}</div>
+      </div>`;
+    })
+    .join("");
+
+  view.innerHTML = `
+    ${njHeroBar({
+      eyebrow: "13 / SYSTEM",
+      variant: "compact",
+      title: "系统",
+      note: "插件本身怎么跑：生效范围、谁能管、和别的插件怎么共存、日志。",
+      art: "system",
+      stats: [
+        { label: "多模态", value: mmx && mmx.available ? "可用" : "不可用", warn: !(mmx && mmx.available) },
+        { label: "管理员", value: effective.length || 0, unit: "人" },
+        { label: "外部插件", value: present.length, unit: "个" },
+        { label: "让位", value: compat.yield
+            ? Object.values(compat.yield).filter(Boolean).length
+            : 0, unit: "项" },
+      ],
+    })}
+
+    <div class="nj-head" style="margin-top:22px"><h2>MiniMax 多模态</h2>
+      <span>${mmx && mmx.available ? "语音识别、合成、看图缺 provider 时自动用它" : "没读到状态"}</span></div>
+    <section class="nj-card">
+      <div class="nj-toolbar" style="margin:0">
+        ${chip(mmx && mmx.available ? "可用" : "不可用", mmx && mmx.available ? "on" : "rose")}
+        <span class="hint">${esc(
+          mmx && mmx.available
+            ? "语音识别、语音合成、看图缺 provider 时会自动用它"
+            : (mmx && mmx.reason) || "没读到状态"
+        )}</span>
+      </div>
+    </section>
+
+    <div class="nj-head"><h2>管理员</h2><span>谁能用管理功能</span></div>
+    <section class="nj-card">
+      <div class="nj-field">
+        <label>来自 AstrBot 全局配置</label>
+        <div class="nj-chips">
+          ${
+            astrBotList.length
+              ? astrBotList.map((id) => chip(id, "on")).join("")
+              : '<span class="hint">没配置，去 WebUI 全局配置的 admins_id 里加</span>'
+          }
+        </div>
+        <span class="hint">这部分跟着 AstrBot 走，避免两套名单打架</span>
+      </div>
+
+      <div class="nj-field" style="margin-top:14px">
+        <label>插件额外管理员（一行一个 QQ 号）</label>
+        <textarea id="adm-extra" placeholder="123456789" style="min-height:70px">${esc(
+          extraList.join("\n")
+        )}</textarea>
+        <span class="hint">只补额外的人，AstrBot 名单里的自动算</span>
+      </div>
+
+      <label class="nj-switch" style="margin-top:14px">
+        <input type="checkbox" id="adm-role" ${admins.include_group_role ? "checked" : ""} />
+        <span>群主 / 群管也算管理员</span>
+      </label>
+      <span class="hint" style="display:block;margin-top:4px">默认不算：群管理员不等于机器人管理员，开了之后他们能发说说</span>
+
+      <div class="nj-toolbar" style="margin-top:16px">
+        <button class="nj-btn primary" id="adm-save">保存管理员设置</button>
+        <span class="nj-msg" id="adm-msg"></span>
+      </div>
+      <span class="hint" style="display:block;margin-top:10px">现在生效：${
+        effective.length ? esc(effective.join("、")) : "只有群主/群管（如果开了上面那个开关）"
+      }</span>
+    </section>
+
+    <div class="nj-head"><h2>生效范围</h2><span>哪些平台、私聊还是群聊</span></div>
+    ${configCard(basicForCard, {
+      title: "生效范围",
+      desc: "哪些平台、私聊还是群聊；不加平台名就完全不工作",
+    })}
+
+    <div class="nj-head"><h2>与其他插件共存</h2><span>${esc(present.join("、") || "没检测到外部插件")}</span></div>
+    <div class="nj-cells">${compatCells}</div>
+    ${configCard(pickGroup(settings, "compat"), {
+      title: "让位策略",
+      desc: "auto 会检测到别的插件就自动让位，避免双人格和双延时",
+    })}
+
+    <div class="nj-head"><h2>调试</h2><span>她为什么回、为什么不回</span></div>
+    ${configCard(pickGroup(settings, "debug"), {
+      title: "调试",
+      desc: "决策日志记录它为什么回、为什么不回",
+    })}
+    ${pageActions("保存系统设置")}
+  `;
+
+  njBindSettings(view);
+
+  const saveBtn = document.getElementById("adm-save");
+  if (saveBtn) {
+    saveBtn.onclick = async () => {
+      const msg = document.getElementById("adm-msg");
+      const extra = document
+        .getElementById("adm-extra")
+        .value.split(/[\n,，\s]+/)
+        .map((item) => item.trim())
+        .filter(Boolean);
+      const includeRole = document.getElementById("adm-role").checked;
+      if (msg) msg.textContent = "保存中…";
+      try {
+        await post("page/settings/save", {
+          changes: {
+            "basic.extra_admins": extra,
+            "basic.include_group_role": includeRole,
+          },
+        });
+        settingsCache = null;
+        if (msg) msg.textContent = "已保存";
+        setTimeout(() => njSystem(), 500);
+      } catch (err) {
+        if (msg) msg.textContent = err.message;
+      }
+    };
+  }
+}
+
 async function njAvatarPage() {
   njShell();
   njTitle("08");
@@ -3323,29 +3613,53 @@ async function njAvatarPage() {
     ${njHeroBar({
       eyebrow: "08 / AVATAR",
       title: "换头像",
-      note: data.available ? "通道可用。库里的图按 sha1 去重，换过的不会被挑第二次。" : "现在拿不到 bot 客户端，等协议端连上再来。",
+      note: "协议通道是通的：能读当前头像，也能写入新头像。但不会由从绫自己驱动去换——换不换、换哪张，你说了算。",
       art: "persona",
       stats: [
-        { label: "通道", value: data.available ? "可用" : "不可用", warn: !data.available },
-        { label: "今天已换", value: data.used_today || 0, unit: "次" },
-        { label: "每日上限", value: data.daily_limit || 0, unit: "次" },
-        { label: "上次", value: lastText || "—" },
+        { label: "读头像", value: data.available ? "可用" : "不可用", warn: !data.available },
+        { label: "写头像", value: data.available ? "可用" : "不可用", warn: !data.available },
+        { label: "自动更换", value: "不启用" },
+        { label: "上次手动换", value: lastText || "—" },
       ],
     })}
-    <div class="nj-head" style="margin-top:22px"><h2>换头像</h2><span>${data.available ? "通道可用" : "现在拿不到 bot 客户端"}</span></div>
+
+    <style>
+      .nj-avail{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px}
+      .nj-avail-item{background:var(--nj-surface-2);border:1px solid var(--nj-line-2);
+        border-radius:10px;padding:12px 14px;display:flex;flex-direction:column;gap:3px;
+        border-left:3px solid var(--nj-accent)}
+      .nj-avail-item.off{border-left-color:var(--nj-line-2)}
+      .nj-avail-item b{font-size:13px;color:var(--nj-ink)}
+      .nj-avail-item.off b{color:var(--nj-ink-3)}
+      .nj-avail-item span{font-size:11.5px;color:var(--nj-ink-3);line-height:1.55}
+    </style>
+
+    <div class="nj-head" style="margin-top:22px"><h2>这个功能已经打通了</h2><span>但不会自己换</span></div>
     <section class="nj-card">
-      <p class="hint" style="margin:0">上次更换：${lastText}；今天已自动换 ${esc(data.used_today || 0)} / ${esc(data.daily_limit || 0)} 次</p>
-      <div class="nj-actions" style="margin-top:12px">
-        <button class="nj-btn primary" id="nj-avatar-random">从库里挑一张换</button>
-        <span class="nj-msg" id="nj-avatar-msg"></span>
+      <div class="nj-avail">
+        <div class="nj-avail-item ok">
+          <b>读取头像</b>
+          <span>${data.available ? "协议端能拿到当前头像" : "协议端还没连上"}</span>
+        </div>
+        <div class="nj-avail-item ok">
+          <b>写入头像</b>
+          <span>${data.available ? "能把某张图设成头像" : "协议端还没连上"}</span>
+        </div>
+        <div class="nj-avail-item off">
+          <b>主动更换</b>
+          <span>从绫不会自己挑图换上</span>
+        </div>
       </div>
-      <p class="hint" style="margin:12px 0 0">自动换只用「可信」库里的图：你主动存进来的，或者你点过「允许」的。她自己扒到的图只会待在待审区</p>
+      <p class="hint" style="margin:14px 0 0">
+        下面这个库只是备选图放着，方便你想换的时候手动挑一张。
+        从绫不会因为心情、时间、聊天内容就自己去改头像。
+      </p>
     </section>
 
-    <div class="nj-head"><h2>可信库</h2><span>${items.length} 张</span><button class="nj-btn tiny" id="avatar-upload">存一张</button><input type="file" id="avatar-file" accept="image/*" hidden /></div>
+    <div class="nj-head"><h2>备选图库</h2><span>${items.length} 张 · 手动挑</span><button class="nj-btn tiny" id="avatar-upload">存一张</button><input type="file" id="avatar-file" accept="image/*" hidden /></div>
     <div class="nj-avatar-grid">${items.map((item) => card(item, false)).join("") || '<div class="nj-empty">库里还是空的，先把喜欢的图存进来</div>'}</div>
 
-    <div class="nj-head"><h2>待审</h2><span>${pending.length} 张</span></div>
+    <div class="nj-head"><h2>待审</h2><span>${pending.length} 张 · 她找的图放这</span></div>
     <div class="nj-avatar-grid">${pending.map((item) => card(item, true)).join("") || '<div class="nj-empty">没有待审的图</div>'}
   `;
 
@@ -3372,265 +3686,24 @@ async function njAvatarPage() {
       njAvatarPage();
     };
   });
-  const random = document.getElementById("nj-avatar-random");
-  if (random)
-    random.onclick = async () => {
-      const msg = document.getElementById("nj-avatar-msg");
-      try {
-        await post("page/avatar/set", { id: 0, pool_id: 0 });
-        const picked = items[0];
-        if (picked) await post("page/avatar/set", { id: picked.id });
-        if (msg) msg.textContent = "换好了";
-        njAvatarPage();
-      } catch (err) {
-        if (msg) msg.textContent = err.message;
-      }
-    };
-
-  /* 存图：读成 dataURL 传给后端入库 */
+  /* 存图 / 删图 / 允许 —— 都是手动操作，没有"她自己去换"的入口 */
   const uploadBtn = document.getElementById("avatar-upload");
-  const fileInput = document.getElementById("avatar-file");
-  if (uploadBtn && fileInput) {
-    uploadBtn.onclick = () => fileInput.click();
-    fileInput.onchange = async () => {
-      const file = fileInput.files && fileInput.files[0];
+  const uploadInput = document.getElementById("avatar-file");
+  if (uploadBtn && uploadInput) {
+    uploadBtn.onclick = () => uploadInput.click();
+    uploadInput.onchange = async () => {
+      const file = uploadInput.files && uploadInput.files[0];
       if (!file) return;
-      uploadBtn.disabled = true;
-      uploadBtn.textContent = "上传中…";
+      const form = new FormData();
+      form.append("file", file);
       try {
-        if (file.size > 8 * 1024 * 1024) throw new Error("图片超过 8MB，先压一下");
-        const dataUrl = await new Promise((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result || ""));
-          reader.onerror = () => reject(new Error("读文件失败"));
-          reader.readAsDataURL(file);
-        });
-        const suffix = (file.name.split(".").pop() || "jpg").toLowerCase();
-        await post("page/avatar/pool", { action: "add", data: dataUrl, suffix });
+        await post("page/avatar/upload", form);
         njAvatarPage();
       } catch (err) {
-        uploadBtn.disabled = false;
-        uploadBtn.textContent = "存一张";
-        window.alert(err.message || "存不进去");
+        njToast(err.message || "没存上", "err");
       }
     };
   }
-}
-
-/* ------------------------------------------------------------ 系统 */
-/* 设置总览：一页把所有配置板块摊开。
-   每块用 configCard 渲染（自带「高级设置」折叠），能直接改、一起保存。
-   顺序按从「最常动」到「最少动」排，不是 schema 里的定义顺序。 */
-async function njSettingsAll() {
-  njShell();
-  njTitle("10");
-  const settings = await loadSettings();
-  const order = ["basic", "persona", "humanize", "guard", "perception", "memory",
-                 "capability", "qq_extra", "compat", "night", "diary", "proactive", "close", "clock", "debug"];
-  const groups = order
-    .map((name) => pickGroup(settings, name))
-    .filter(Boolean)
-    .map((group) => configCard(group, { title: group.title || group.name, desc: group.desc || "" }))
-    .join("");
-
-  view.innerHTML = `
-    ${njHeroBar({
-      eyebrow: "10 / SETTINGS",
-      variant: "compact",
-      title: "设置总览",
-      note: "所有板块的配置都在这一页。常改的露在外面，冷门的收进「高级设置」。",
-      art: "system",
-      stats: [
-        { label: "板块", value: (settings.groups || []).length, unit: "个" },
-        { label: "配置项", value: (settings.groups || []).reduce((n, g) => n + (g.items || []).length, 0), unit: "项" },
-      ],
-    })}
-    ${groups}
-    ${pageActions("保存全部设置")}
-  `;
-  njBindSettings(view);
-}
-
-
-/* 设置快照：纯只读，用来「核对现在到底配了什么」。
-   和「设置总览」的区别——那一页能改、能保存，这一页只显示，不给任何入口点歪。
-   适合截图发人、排查「我明明改过怎么没生效」。 */
-async function njSettingsRead() {
-  njShell();
-  njTitle("11");
-  const settings = await loadSettings();
-  const groups = settings.groups || [];
-  const order = ["basic", "persona", "humanize", "guard", "perception", "memory",
-                 "capability", "qq_extra", "compat", "night", "diary", "proactive", "close", "clock", "debug"];
-  const sorted = order
-    .map((name) => groups.find((group) => group.name === name))
-    .filter(Boolean)
-    .concat(groups.filter((group) => order.indexOf(group.name) < 0));
-
-  const one = (item) => {
-    const value = njReadValue(item);
-    const label = esc(item.label || item.key || "");
-    const isLong = String(value).length > 40;
-    if (isLong) {
-      return `<div class="nj-cell wide"><div class="k">${label}</div>
-        <div class="v" style="white-space:pre-wrap;line-height:1.6">${esc(value)}</div></div>`;
-    }
-    return `<div class="nj-cell"><div class="k">${label}</div><div class="v">${esc(value)}</div></div>`;
-  };
-
-  const blocks = sorted
-    .map((group) => {
-      const items = group.items || [];
-      const title = group.title && group.title !== group.name ? group.title : (group.name || "");
-      return `<div class="nj-head" style="margin-top:22px"><h2>${esc(title)}</h2>
-          <span>${items.length} 项${group.desc ? " · " + esc(group.desc).slice(0, 30) : ""}</span></div>
-        <div class="nj-cells">${items.map(one).join("") || '<div class="nj-cell"><div class="v">（这组没有配置项）</div></div>'}</div>`;
-    })
-    .join("");
-
-  const total = groups.reduce((n, group) => n + (group.items || []).length, 0);
-  view.innerHTML = `
-    ${njHeroBar({
-      eyebrow: "11 / SNAPSHOT",
-      variant: "compact",
-      title: "设置快照",
-      note: "只读。这一页不提供任何修改入口，用来核对当前值、排查「改了没生效」。",
-      art: "system",
-      stats: [
-        { label: "板块", value: groups.length, unit: "个" },
-        { label: "配置项", value: total, unit: "项" },
-        { label: "性质", value: "只读" },
-      ],
-    })}
-    ${blocks}
-  `;
-}
-
-/* 只读值的显示规则：开关说人话，列表折行，长文本不截断（快照就是给人核对用的） */
-function njReadValue(item) {
-  const value = item.value;
-  const type = String(item.type || "string");
-  if (type === "bool") {
-    const on = value === true || value === 1 || String(value).toLowerCase() === "true";
-    return on ? "开" : "关";
-  }
-  if (Array.isArray(value)) {
-    if (!value.length) return "（空）";
-    return value.join("、");
-  }
-  if (value === null || value === undefined || value === "") return "—";
-  const text = String(value);
-  if (type === "float" && /^\d+(\.\d+)?$/.test(text)) return text;
-  return text;
-}
-
-
-async function njSystem() {
-  njShell();
-  njTitle("09");
-  const settings = await loadSettings();
-  const admins = await get("page/admins");
-  const compat = settings.compat || { yield: {}, present: {} };
-  const present = Object.keys(compat.present || {});
-  let mmx = null;
-  try {
-    const overview = await get("page/overview");
-    mmx = overview.mmx || null;
-  } catch (err) {
-    mmx = null;
-  }
-
-  const basicGroup = pickGroup(settings, "basic");
-  const basicForCard = basicGroup
-    ? { ...basicGroup, items: basicGroup.items.filter((item) => !["extra_admins", "include_group_role"].includes(item.key)) }
-    : null;
-  const astrBotList = admins.astrbot || [];
-  const effective = admins.effective || [];
-
-  const compatCells = ["humanize", "memory", "rhythm"]
-    .map(
-      (key) => `<div class="nj-cell"><div class="k">${esc(key)}</div>
-        <div class="v">${compat.yield && compat.yield[key] ? '<span class="nj-chip rose">让位</span>' : '<span class="nj-chip on">本插件负责</span>'}</div></div>`
-    )
-    .join("");
-
-  const yielding = Object.keys(compat.yield || {}).filter((key) => compat.yield[key]);
-  view.innerHTML = `
-    ${njHeroBar({
-      eyebrow: "09 / SYSTEM",
-      variant: "compact",
-      title: "系统",
-      note: "插件本身怎么跑：多模态备用通道、外部插件探测、谁算管理员。",
-      art: "system",
-      stats: [
-        { label: "多模态", value: mmx && mmx.available ? "可用" : "不可用", warn: !(mmx && mmx.available) },
-        { label: "外部插件", value: present.length, unit: "个" },
-        { label: "让位", value: yielding.length ? yielding.join("/") : "全部自管" },
-        { label: "管理员", value: effective.length, unit: "人" },
-      ],
-    })}
-    <div class="nj-head" style="margin-top:22px"><h2>运行状态</h2><span>插件本身怎么跑</span></div>
-    <div class="nj-cells">
-      <div class="nj-cell"><div class="k">MiniMax 多模态</div>
-        <div class="v">${mmx && mmx.available ? '<span class="nj-chip on">可用</span>' : '<span class="nj-chip rose">不可用</span>'}</div></div>
-      <div class="nj-cell"><div class="k">说明</div><div class="v" style="font-size:13.5px;color:#93a398">${esc(
-        mmx && mmx.available ? "语音识别、合成、看图缺 provider 时会自动用它" : (mmx && mmx.reason) || "没读到状态"
-      )}</div></div>
-      <div class="nj-cell"><div class="k">外部插件</div><div class="v" style="font-size:13.5px;color:#93a398">${esc(present.join("、") || "无")}</div></div>
-    </div>
-
-    <div class="nj-head"><h2>管理员</h2><span>谁能用管理功能</span></div>
-    <section class="cfg-group">
-      <div class="cfg-head"><h3>名单</h3><p>发说说、看别人的空间、读调试信息</p></div>
-      <div class="pad">
-        <div class="field" style="margin-bottom:16px">
-          <label>来自 AstrBot 全局配置（只读）</label>
-          <div style="display:flex;flex-wrap:wrap;gap:7px">
-            ${astrBotList.length ? astrBotList.map((id) => `<span class="nj-chip on">${esc(id)}</span>`).join("") : '<span class="hint">没有配置，去 WebUI 全局配置的 admins_id 里加</span>'}
-          </div>
-          <div class="hint">这部分跟着 AstrBot 走，避免两套名单打架</div>
-        </div>
-        <div class="field" style="margin-bottom:16px">
-          <label>插件额外管理员（一行一个 QQ 号）</label>
-          <textarea id="nj-adm-extra" placeholder="123456789" style="min-height:76px">${esc((admins.extra || []).join("\n"))}</textarea>
-          <div class="hint">只补额外的人，AstrBot 名单里的自动算</div>
-        </div>
-        <label class="switch"><input type="checkbox" id="nj-adm-role" ${admins.include_group_role ? "checked" : ""} /><span>群主 / 群管也算管理员</span></label>
-        <div class="hint" style="margin-top:8px">默认不算：群管理员不等于机器人管理员，开了之后他们能发说说</div>
-        <div class="nj-actions">
-          <button class="nj-btn primary" id="nj-adm-save">保存管理员设置</button>
-          <span class="nj-msg" id="nj-adm-msg"></span>
-        </div>
-        <div class="hint" style="margin-top:6px">现在生效：${effective.length ? esc(effective.join("、")) : "只有群主/群管（如果开了上面那个开关）"}</div>
-      </div>
-    </section>
-
-    <div class="nj-head"><h2>生效范围</h2><span>哪些平台、私聊还是群聊</span></div>
-    ${configCard(basicForCard, { title: "基础", desc: "哪些平台、私聊还是群聊；不加平台名就完全不工作" })}
-
-    <div class="nj-head"><h2>与其他插件共存</h2><span>auto 会检测到别人就自动让位</span></div>
-    <div class="nj-cells">${compatCells}</div>
-    ${configCard(pickGroup(settings, "compat"), { title: "让位策略", desc: "auto 会检测到别的插件就自动让位，避免双人格和双延时" })}
-    ${configCard(pickGroup(settings, "debug"), { title: "调试", desc: "决策日志记录它为什么回、为什么不回" })}
-    ${pageActions("保存本页设置")}
-  `;
-
-  njBindSettings(view);
-
-  document.getElementById("nj-adm-save").onclick = async () => {
-    const msg = document.getElementById("nj-adm-msg");
-    const extra = document.getElementById("nj-adm-extra").value.split(/[\n,，\s]+/).map((s) => s.trim()).filter(Boolean);
-    const includeRole = document.getElementById("nj-adm-role").checked;
-    msg.textContent = "保存中…";
-    try {
-      await post("page/settings/save", { changes: { "basic.extra_admins": extra, "basic.include_group_role": includeRole } });
-      settingsCache = null;
-      msg.textContent = "已保存";
-      setTimeout(() => njSystem(), 900);
-    } catch (err) {
-      msg.textContent = err.message;
-    }
-  };
 }
 
 /* ==================== 日记双面书页组件（内联） ==================== */

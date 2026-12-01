@@ -31,6 +31,7 @@ from .extractor import MemoryExtractor
 from .grade import LevelJudge
 from .ledger import EventLedger, PRIVATE_AUDIENCE
 from .profile import ProfileBook
+from .relation import RelationBook
 from .retrieve import Retriever
 from .subject import SubjectBook
 from .perspective import GENERIC_SUBJECTS, SELF_SUBJECT, narrator_name
@@ -54,6 +55,9 @@ class MemoryService:
         self.subjects = SubjectBook(plugin)
         self.ledger = EventLedger(plugin)
         self.affinity = Affinity(plugin)
+        # 1.4.0：人物关系（人写的户口本）挂在门面上。
+        # 构造顺序在 affinity 之后：affinity 要问关系得等运行时，不能在这里互相持有。
+        self.relations = RelationBook(plugin)
         self.profiles = ProfileBook(plugin, self.subjects, self.affinity)
         self._buffers: dict[str, list[dict[str, Any]]] = defaultdict(list)
         self._last_activity: dict[str, float] = {}
@@ -382,7 +386,12 @@ class MemoryService:
             for index, hit in enumerate(hits)
         ]
         packed = self.plugin.budget.pack(slices, limit) if hits else None
-        body = "\n".join(item.text for item in packed.kept) if packed is not None else ""
+        # 取哪几条仍由相关度决定（priority 不动），只是把它们按发生时间重新排一遍，
+        # 免得记忆块里六个月前的事夹在上个礼拜中间，读起来像倒着走。
+        kept = list(packed.kept) if packed is not None else []
+        time_of = {f"hit:{hit.atom_id}": int(hit.created_at or 0) for hit in hits}
+        kept.sort(key=lambda item: time_of.get(item.name, 0))
+        body = "\n".join(item.text for item in kept)
         content = "\n".join(part for part in [*extras, body] if part).strip()
         if not content:
             return
@@ -396,7 +405,7 @@ class MemoryService:
         )
         add_temp_part(req, block, MARKER)
 
-        kept_names = {item.name for item in packed.kept} if packed is not None else set()
+        kept_names = {item.name for item in kept}
         hit_ids = [hit.atom_id for hit in hits if f"hit:{hit.atom_id}" in kept_names]
         try:
             await self.atoms.mark_hit(hit_ids)
@@ -871,30 +880,49 @@ class MemoryService:
             logger.debug(f"[congling] 补齐 {pending} 条记忆向量")
 
     async def build_profiles(self, limit: int = 30, force: bool = False) -> dict[str, Any]:
-        """每天挑几个够格的人重新画像。
+        """挑几个够格的人更新画像。
 
         够格不等于每次都建：概率由好感度决定，今天掷不中明天再说。
-        force 是给 UI 的「现在生成」按钮用的，跳过概率但仍受开关与名单约束。
+        force 是给 UI 的「现在生成」按钮用的，跳过间隔和概率，但仍受开关与名单约束。
+
+        1.4.0 起间隔可配（`memory.user_profile.update_interval_hours`）：
+        以前是写死「每天一轮」，现在由 kv 里的时间戳决定到期没到期。
         """
         if not self.profiles.enabled():
             return {"built": 0, "reason": "画像总开关关着"}
-        today = clock.fmt("%Y-%m-%d")
+
+        now = int(time.time())
+        interval_h = self.profiles.update_interval_hours()
         if not force:
             try:
-                if await self.store.kv_get("profile:last_day", "") == today:
-                    return {"built": 0, "skipped": "今天已经轮过"}
+                last = int(await self.store.kv_get("profile:last_run_at", 0) or 0)
             except Exception:
-                pass
+                last = 0
+            if last and (now - last) < interval_h * 3600:
+                left = interval_h * 3600 - (now - last)
+                return {"built": 0, "skipped": f"还没到间隔，还剩 {max(0, left // 60)} 分钟",
+                        "next_in_seconds": max(0, left)}
+
         rows = await self.store.fetch_all(
             "SELECT user_id FROM mem_subject WHERE persona_id=? AND source='qq' ORDER BY last_seen_at DESC LIMIT ?",
             (self.config.persona_id, max(1, min(200, limit))),
         )
+        # 单轮最多更新几份：串行调模型，一轮太多会让维护跑成一场火灾
+        budget = self.profiles.update_max_per_round() if not force else len(rows)
         built = 0
+        skipped = 0
         for row in rows:
+            if built >= budget:
+                break
             key = str(row.get("user_id") or "")
             if not key:
                 continue
             try:
+                # 自动轮询只更新「已经到期」或「还没有画像」的人，
+                # 不至于每次都把所有人重算一遍
+                if not force and not await self.profiles.is_due(key):
+                    skipped += 1
+                    continue
                 result = await self.profiles.build(key, force=force)
                 if result.get("ok"):
                     built += 1
@@ -902,10 +930,72 @@ class MemoryService:
                 logger.warning(f"[congling] 画像生成失败: {exc_brief(exc)}")
         if not force:
             try:
-                await self.store.kv_set("profile:last_day", today)
+                await self.store.kv_set("profile:last_run_at", now)
+                # 老键继续写一份，万一回退到 1.3.x 不会认为今天没跑过
+                await self.store.kv_set("profile:last_day", clock.fmt("%Y-%m-%d"))
             except Exception:
                 pass
-        return {"built": built}
+        return {"built": built, "skipped": skipped, "budget": budget}
+
+    async def build_missing_profiles(
+        self,
+        keys: list[str] | None = None,
+        *,
+        ignore_threshold: bool = False,
+        limit: int = 5,
+    ) -> dict[str, Any]:
+        """给还没有画像的人批量补生成。
+
+        默认**不绕门槛**：门槛是用户自己设的，一键生成偷偷跨过去，那门槛就是个摆设。
+        要连不够格的一起生成，必须显式传 ignore_threshold=True。
+
+        串行调模型，所以有单轮上限，超过的分批来。
+        """
+        if not self.profiles.enabled():
+            return {"built": 0, "reason": "画像总开关关着"}
+        cap = max(1, min(50, limit))
+        todo: list[str] = []
+        if keys:
+            todo = [str(k).strip() for k in keys if str(k).strip()]
+        else:
+            try:
+                rows = await self.store.fetch_all(
+                    "SELECT s.user_id FROM mem_subject s "
+                    "WHERE s.persona_id=? AND s.source='qq' "
+                    "AND NOT EXISTS(SELECT 1 FROM mem_profile p "
+                    "               WHERE p.persona_id=s.persona_id AND p.subject_key=s.user_id) "
+                    "ORDER BY s.last_seen_at DESC LIMIT 400",
+                    (self.config.persona_id,),
+                )
+            except Exception as exc:
+                return {"built": 0, "reason": repr(exc)[:120]}
+            todo = [str(r.get("user_id") or "") for r in rows if r.get("user_id")]
+
+        built = 0
+        failed: list[dict[str, str]] = []
+        tried = 0
+        for key in todo:
+            if built >= cap:
+                break
+            tried += 1
+            try:
+                result = await self.profiles.build(
+                    key, force=True, ignore_threshold=ignore_threshold
+                )
+            except Exception as exc:
+                failed.append({"key": key, "reason": repr(exc)[:80]})
+                continue
+            if result.get("ok"):
+                built += 1
+            else:
+                failed.append({"key": key, "reason": str(result.get("reason") or "")[:80]})
+        return {
+            "built": built,
+            "tried": tried,
+            "remaining": max(0, len(todo) - tried),
+            "cap": cap,
+            "failed": failed[:20],
+        }
 
     # ================================================================ 工具
     def _scope_of(self, msg: PerceivedMessage) -> tuple[str, str]:

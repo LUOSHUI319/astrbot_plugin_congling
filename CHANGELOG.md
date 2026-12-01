@@ -1,5 +1,392 @@
 # 更新日志
 
+## 1.4.5 · 2026-12-01
+
+> **重磅：从绫 × 鱼的心，兼容完成。** 两个插件共用一份记忆，谁管哪块可以选了。
+> 侧边栏从 15 项收到 13 项，手机端子页从 13 个补到 16 个，
+> 顺带修掉六个「数据明明在、界面看不见」的问题。
+
+### 新增
+
+**与「鱼的心」兼容** · `memory/fish_bridge.py` · `core/reconciler.py`
+
+两个插件跑在同一台机器上，同一件事不能两边都做。
+
+- **记忆桥单向**：从绫实现鱼的 `fish_heart_recall` / `fish_heart_remember`，
+  绝不反过来调鱼的方法 —— 双向会让同一件事写两遍，记忆条数翻倍。
+  失败一律降级（召回返回空、写回返回 false），因为鱼侧只等 2.5 秒。
+- **写对方配置走白名单**：`PEER_WRITABLE` 只允许 11 个键，每个带期望类型。
+  类型要声明是因为最阴的失败不是报错，而是把 `False` 写成字符串 `"false"`。
+- **归属可切换**：主动开口 / 作息 / 状态自述 / 长期记忆四项，各选项由
+  `WRITE_PLANS` 翻译成两边的具体键位，切换后两边必须自洽。
+
+**人物档案新增「近期」页签**
+
+回答「她现在的判断是什么、什么时候形成的、基于什么」：
+画像更新时间 / 依据条数 / 当前阶段 / 好感度四格，
+加画像正文、每日反思、最近 20 条记忆。
+
+**画像挑记忆加了时间加权** · `memory/subject.py`
+
+新增 `order="recent_weighted"`：7 天半衰，一周内的记忆最多抬 1.5 倍。
+只给画像用，聊天注入的排序没动 —— 那边要稳定。
+
+**群管并入本体** · `admin/`
+
+禁言 / 撤回 / 进群欢迎 / 余额。欢迎语支持每个群单独配置。
+
+**工具页与 QQ 页改版**
+
+工具页去掉试跑，改按分组铺卡片显示「可用 / 已关闭」；
+QQ 页按「要不要 cookie」分三区，每张卡挂开关。
+
+**手机端补齐** · `mobile.js`
+
+新增人物关系、群管、好感度编辑、主动找人暂停。
+
+### 修复
+
+**每日反思一直查不到**
+
+功能是好的，每天凌晨都在生成，但面板上永远空白。
+写入用 `subject_ref`（`reflect:ling:user:qq:3190568934`），
+读取拼的是 `reflect:ling:user:3190568934` —— 少一层 `qq:`。
+修复时按候选键回退并取 `ts` 最新的一份（历史上有三种格式并存）。
+
+**头像通道一直显示不可用**
+
+`avatar_state` 只合了 `pool.state()`，漏了 `avatar.state()`，
+而 `available` 字段只在后者里。
+
+**选择器写太宽误伤别的元素**
+
+`.cb-page svg{width:100%}` 通配所有 SVG，把 66×24 的迷你曲线撑到整卡宽。
+
+**布局：`flex-direction` 对 grid 元素无效**
+
+两套皮肤里的 `.cfg-row` 本来就是 `display:grid` 两列，
+只写 `flex-direction:column` 毫无作用，卡片缩窄后左列被压成 0 宽，
+文字一个字一行。
+
+**删废弃代码时切错边界**
+
+两次都发生在整块删除上：一次吃掉系统页整个渲染函数，
+一次吃掉一段又接错到别的函数。两次都是手工重建的。
+
+### 删除
+
+- **用量页（整块）**：`provider_stats` 的 `token_input_cached` 实测虚高
+  （单次出现过 1200 万、最大 7880 万，而上下文才 128K），
+  改用 `response.usage` 自记账后又改到第五版，最终整体撤掉。
+- 试跑按钮（桌面 + 手机）、档案页重复的「心里的判断」、
+  群管页单开的「托管的外部插件」区块。
+
+### 已知问题
+
+| 问题 | 说明 |
+| --- | --- |
+| 每日反思只给前 8 人 | 按记忆条数排，其余人不会生成 |
+| 反思键三种格式并存 | 读取已做回退，写入端未统一 |
+| 用户画像无内容接口 | `/memory/profile/sections` 只返回板块定义 |
+
+---
+
+## 1.4.1 · 2026-11-29
+
+> 收尾版。1.4.0 走得太急：功能全在，但 CHANGELOG 停在 1.3.1，测试一条没加，
+> 连三份设计文档都漏在了公开包里。这一版不碰功能，只还工程债。
+
+---
+
+### 补齐
+
+**1.4.0 的全部改动补上记录** · 本文件
+
+此前 1.4.0 只存在于代码注释里（一水儿的「1.4.0 新增」），版本号却已经推到 1.4.1。
+这次按模块把 diff 回溯了一遍，逐条落成下面那一节。
+
+**人物关系、画像板块、分页排序第一次有测试** · `tests/`
+
+新增 3 个文件 **40 条**，锁住 1.4.0 那 800 多行新代码的边界。
+
+| 文件 | 条数 | 覆盖什么 |
+| --- | --- | --- |
+| `test_relation.py` | 16 | 类型解析与兜底、`other` 用自定义标签、容量只报告不阻止、CRUD/置顶、自动记朋友双向撤回、阶段名覆盖只改显示、提示词限长 |
+| `test_profile_sections.py` | 13 | 六个内置板块、自定义板块白名单与排序、500 字 / 4000 字预算、删板块不抹内容、老画像回填 `{previous}`、门槛与两条豁免 |
+| `test_atoms_paging.py` | 11 | `status` 四写法、`level`/`kind`/`session` 筛选、游标翻页不重不漏、会话统计与列表同口径 |
+
+写的时候没有把「现在的行为」照抄成断言，而是先按注释和设计意图写期望值——
+结果三条直接红了。它们都是真 bug，不是测试写错：
+
+| 问题 | 现象 |
+| --- | --- |
+| 模型漏返字段就写空串 | 这次没提的板块/字段被清空，手维的画像内容一次漏返就没了——而 prompt 里明明写着「别清空」 |
+| `sessions_of()` 没排除未补读 | 「按会话」顶上的总数比实际能翻出来的多，又变回 1.4.0 刚修掉的那个观感 |
+| `cursor=0` 仍按 recall 排 | 面板翻第一页按分数取、后面的页按 id 截断，两个排序键对不上，中间记录谁也取不到 |
+
+三条都在下面「修复」里修掉了，测试保留为回归用例。
+
+**测试不再往插件目录里建库** · `tests/_env.py`
+
+`paths.data_dir()` 在脱离 AstrBot 框架时会退回插件目录下的 `data/`，
+所以以前跑一次冒烟测试，插件目录里就多一个 `data/plugin_data/.../congling.db`——
+几百 KB，里面是本机真实记忆。打包发出去等于把记忆一起发了。
+
+现在 `isolate_data_dir()` 在构造插件之前，把插件数据根目录和 cwd 一起切到临时目录，
+跑完即弃。顺带解决另一半：AstrBot 自己的 `data/`（`cmd_config.json`、`t2i_templates`）
+走的是相对 cwd 的路径，以前在插件目录里跑脚本就会就地铺一份，现在也落进临时目录。
+
+**补回三份设计文档** · `docs/`
+
+`avatar_flow.md`、`sleep_stages_plan.md`、`记忆迁移模板.md`——1.3.1 的公开包里就有，
+本地这份漏掉了，现在补回。
+
+**清掉插件目录里的历史残留**
+
+`humanize/compose.py.bak_20261106`、`memory/service.py.bak_timesort_20261119_203040`、
+`pages/fromling/_block_backup.txt`、`_detail_backup.txt`、`_detail2_backup.txt`、
+`_membody_backup.txt`，以及框架跑出来的 `data/`。插件目录现在只剩该发的东西。
+
+**顺手加了 `.gitignore`** · 排除 `data/`、`__pycache__`、`*.bak`、`_*_backup.txt`。
+`tools/backup.py` 的排除表也补上 `data` / `temp`——那是运行期目录，
+几 MB 的真实记忆库备份进去只会挤掉有用的版本。
+
+---
+
+### 修复
+
+**模型漏返就等于清空** · `memory/profile.py`
+
+`build()` 以前对每个字段/板块都写 `str(raw.get(key) or "")`，模型这次没提的格子
+直接落一个空串。模型漏返是常态（它只答自己觉得有证据的那几格），
+所以手改过的画像会被一次漏返抹掉，而 prompt 里还写着「没有新证据的部分保留原来的判断」。
+
+现在区分两件事：「模型明确给了这个键」（哪怕是空串，算它想改）和「模型没提这个键」
+（保留库里的旧值）。自定义板块的旧值也不占这一轮 4000 字预算——它本来就在库里。
+
+**「按会话」统计又对不上号** · `memory/subject.py` · `sessions_of()`
+
+1.4.0 刚把 `status` 口径统一，但 `sessions_of()` 还漏了 `unread` 那一层：
+`atoms_of()` 默认 `include_unread=False`，没补读的不给正文，统计里却照样算一条。
+现在两边都排除未补读，顶上的条数跟能翻出来的对得上。
+
+**翻页第一页仍然会丢记录** · `memory/subject.py` · `atoms_of()`
+
+1.4.0 修的是「有游标就按 id 排」，但游标默认值写的是 `0`，`if cursor:` 对第一页不成立——
+于是第一页按 recall 分数取，第二页开始按 id 截断，两个排序键对不上，
+中间那些记录谁也取不到。
+
+现在把 `cursor` 的默认值改成 `None`，语义分开：
+
+| 传什么 | 语义 |
+| --- | --- |
+| `None`（默认） | 不分页，走注入用的 recall 排序，行为同 1.3.x |
+| `0` | 面板翻第一页，一律按 id 排 |
+| `>0` | 接着翻，`id < cursor` |
+
+**测试不再污染插件目录** · `tests/__init__.py`
+
+隔离挂在包入口上：`discover` 会先导入 `tests` 包、再导入各测试模块，
+而「建 `data/`」正是后者 import `astrbot` 时发生的。现在无论跑单个文件还是全量，
+数据目录和 cwd 都在收集阶段就换到临时目录。
+
+---
+
+## 1.4.0 · 内部版本（未对外发布）
+
+> 主题是「人是人，不是数值」。好感度一向自己涨落，但「她到底是我的谁」这件事
+> 不该被分数改写——所以拆出一张人写的户口本。顺带把画像从写死的七个字段
+> 做成可加的板块，把 1.3.1 就生成好、却一直没人读的「每日反思」接上了面板。
+
+---
+
+### 新增
+
+**人物关系（户口本）** · `memory/relation.py`（491 行）· `page_api/relation.py` · 新表 `mem_relation`
+
+和 `affinity` 的分工一句话说清：
+
+| | 谁在改 | 反映什么 |
+| --- | --- | --- |
+| `affinity` | 自己涨落 | 现在有多熟（温度计） |
+| `relation` | 只有人能改 | 我们是什么（户口本） |
+
+为什么非得分开：好感度掉一档，不该让「她是我恋人」变成「她是我熟人」。
+温度可以掉，身份不能。
+
+表里存：多关系类型 `rel_types` + 主类型 `primary_type`、自定义标签 `custom_label`、
+互相的称呼（`my_call` / `their_call`）、说话语气 `tone`、边界 `boundary`、
+好感保底 `affinity_floor`、好感冻结 `freeze_affinity`、置顶 `pinned`、备注、
+来源 `source`（`manual` / `auto`）。
+
+**容量是心理约束，不是硬拦**
+
+每类关系有人数上限（恋人 1、家人 6、挚友 3、朋友 20……），超了**只报告不阻止**。
+硬拦的代价会在人最想加人的那一刻咬人一口。上限和显示名都可配（`memory.relation.types`，
+一行 `key|显示名|上限`，上限 0 表示不限）。
+
+**每种关系能有自己的一套阶段名** · `memory.affinity.stage_names_overrides`
+
+一行 `关系key|六个阶段名`，默认给恋人配了一套：
+
+```
+partner|陌生|心动|暧昧|恋人|热恋|命定
+```
+
+只改显示，不改数值。score、stage、阈值、floor 全都照旧——改显示名如果连带改算法，
+等于偷偷给人加分，事后极难排查。
+
+**好感过线自动认朋友，掉线自动撤**
+
+四条约束，写在 `_maybe_auto_friend()` 的注释里：
+
+1. 只碰 `source="auto"` 的，手标过的一律不动（你把某人标成对手，好感再高也不该被脚本改成朋友）
+2. 双向：涨上去加，掉下来撤。只加不撤会留一堆「200 分的朋友」挂在面板上，看着像人手写的
+3. 阈值可配（`memory.relation.auto_friend_score`，默认 450），设 0 就是关掉
+4. 出任何问题只记日志，绝不能让好感度结算因此失败
+
+面板上手动调分越过阈值也一样认——不然「自动」只认聊天加分，太挑食。
+
+**自定义画像板块** · 新表 `mem_profile_section` + `mem_profile.custom_fields`
+
+画像从「写死的七个字段」变成六个板块：
+
+| key | 标题 | 来源 |
+| --- | --- | --- |
+| `basic` | 基本认识 | 画像 |
+| `cares` | 在意的事 | 画像 |
+| `taboo` | 雷点 | 画像 |
+| `recent` | 近况 | 画像 |
+| `judgement` | 心里的判断 | 每日反思 |
+| `relation` | 关系 | 户口本 |
+
+内置六个由代码提供、**不入库**——入库的话升级时重建定义会把人改过的标题覆盖掉。
+用户自己加的板块才存 `mem_profile_section`，上限 12 个（`max_custom_sections`）。
+
+清洗规则三条：只认定义过的 key（模型自己编的一律丢弃）、单格超 500 字截断、
+总量 4000 字预算——防止有人写二十个板块把 prompt 撑爆。
+
+**删板块不抹内容**：`custom_fields` 里已有的、这次没重新生成或被禁用/删掉的 key，
+内容原样保留。删板块是定义层的事，不该顺手把内容也抹了。
+
+**建模时把老画像一起喂进去**
+
+1.3.1 每轮都从零写，你手改过的内容会被它顺手抹掉。现在 prompt 里带上
+`{previous}`（总评 + 各字段 + 自定义板块，截 1500 字），并明确一句
+「新证据跟老画像冲突时按新的写；没有新证据的部分保留原来的判断，别清空」。
+
+**画像更新改成可配间隔 + 单轮预算**
+
+以前写死「每天一轮」，现在是 `update_interval_hours`（默认 24 小时）+ 
+`is_due()` 判断谁真的到期，`update_max_per_round`（默认 5 份）控制单轮上限——
+串行调模型，一轮太多会让维护跑成一场火灾。kv 键换成 `profile:last_run_at`，
+老键 `profile:last_day` 继续写一份，万一回退到 1.3.x 不会认为今天没跑过。
+
+**一键补生成缺失画像** · `build_missing_profiles()`
+
+按 `last_seen_at` 倒序找没有画像的人，串行生成，单轮封顶。
+默认**不绕门槛**——门槛是用户自己设的，一键生成偷偷跨过去，那门槛就是个摆设；
+要连不够格的一起生成，得显式点「强制执行」。
+
+**每日反思接上面板** · `/memory/reflect`
+
+1.3.1 里这段「我现在怎么看这个人」早就生成好了，存进 kv 却没人读，
+所以 `memory.reflect_enabled` 一直默认关着。人物页现在有「心里的判断」板块消费它了，
+默认值改为打开。迁移只升级「还停在旧默认值」的机器，本来就手动关着的不动。
+
+**记忆按人跨会话取** · `/memory/person_atoms` · `sessions_of()`
+
+```sql
+-- atoms_of 的 SQL 里没有 session 过滤，一个人在所有群、私聊里说的话一次取全
+SELECT * FROM mem_atom WHERE persona_id=? AND (subject_id=? OR id IN (...))
+```
+
+这是特性不是漏洞，但**只给展示用**：注入路径另有跨会话档位和脱敏，别混。
+`sessions_of()` 一次 `GROUP BY` 出这个人分布在哪些会话、各多少条、最后说话时间，
+比前端逐条数强。
+
+**前端多了「人物」这一页** · build v131 → v148
+
+`app.js` +1064 行：关系总览、关系册（按核心 / 中间层分圈）、关系星图 `drawRelationMap`、
+关系编辑器、关系选择器、某人的记忆原子、每日反思、自定义板块增删。
+`night.js` 在好感榜上加了关系标——点一下直接跳到那个人的档案；
+没标关系的显示「标关系」。`style.css` +209 行。
+
+**页面接口新增 13 个**
+
+```
+GET  /relation/list          GET  /relation/suggest      POST /relation/save
+POST /relation/delete        POST /relation/pin          GET  /relation/types
+POST /relation/types/save
+GET  /memory/profile/missing POST /memory/profile/build_missing
+GET  /memory/profile/sections POST /memory/profile/sections/save
+GET  /memory/person_atoms    GET  /memory/reflect
+```
+
+**内置对话页跟 QQ 是同一个人** · `memory/refs.py`
+
+`webchat` 归到 `qq` 这一类，记忆不分家。`basic.platforms` 默认值也跟着加上 `webchat`。
+
+---
+
+### 修复
+
+**游标分页会静默丢记录** · `memory/subject.py`
+
+`atoms_of()` 原来用 offset 翻页，配上 recall 那套「按该被想起来排序」，
+第一页之后剩下的记录只要 id 不小于游标就永远取不到，而 `has_more` 还报 true——
+看起来翻完了，实际少了一半。
+
+现在：带 `cursor` 就强制按 id 排序（`id<` 游标），排序键和游标键必须是同一个东西。
+另外 `order` 新增 `"time"`（面板浏览用，recall 那个排序看着乱），
+`status` 支持四种写法（`active` / `with_archived` / `all` / 逗号分隔），
+新增 `level` / `kind` / `session` 三个筛选，`include_unread` 默认保持 1.3.x 语义。
+
+**列表和统计口径不一致**
+
+`_status_cond()` 抽出来共用。只给 `atoms_of` 挑 active、`sessions_of` 却把归档和遗忘也数进去，
+顶上就会写「2097 条」而实际只翻出 1026 条，看着像丢数据。
+
+**记忆块里的时间倒着走**
+
+取哪几条仍由相关度决定（priority 不动），但入 prompt 前按发生时间重排一遍——
+免得六个月前的事夹在上个礼拜中间。
+
+**全量重置留下孤儿数据** · `memory/reset.py`
+
+重置清单补上 `mem_relation`、`mem_profile_section`。漏掉它们，重置之后面板上还能看到
+「恋人：望山」，但记忆全没了。
+
+---
+
+### 升级注意
+
+| 项 | 变化 |
+| --- | --- |
+| 数据库结构 | `SCHEMA_VERSION 6 → 7`，自动建两张表、给 `mem_profile` 加 `custom_fields` 列，不动老字段 |
+| 配置版本 | `CONFIG_VERSION 0.5.0 → 1.4.0` |
+| `memory.reflect_enabled` | 默认值 `False → True`，只升级还停在旧默认值的机器 |
+| 新配置项 | 12 项，全部有默认值，不配也能跑 |
+
+新增配置一览：
+
+| 配置 | 默认 | 作用 |
+| --- | --- | --- |
+| `memory.relation.enabled` | true | 启用人物关系 |
+| `memory.relation.types` | 9 类 | 关系类型与人数上限 |
+| `memory.relation.inject_prompt` | true | 把关系写进提示词 |
+| `memory.relation.max_prompt_chars` | 120 | 关系提示词字数上限 |
+| `memory.relation.auto_friend_score` | 450 | 好感过线自动记为朋友，0 关闭 |
+| `memory.relation.promote_to_permanent_core` | false | 关系标签参与永久记忆判定 |
+| `memory.affinity.stage_names_overrides` | 恋人一套 | 按关系换一套阶段名 |
+| `memory.user_profile.update_interval_hours` | 24 | 自动更新画像的间隔（小时） |
+| `memory.user_profile.update_max_per_round` | 5 | 每轮最多更新几份 |
+| `memory.user_profile.max_profiles` | 30 | 最多保留几份画像 |
+| `memory.user_profile.max_custom_sections` | 12 | 自定义板块数量上限 |
+| `memory.user_profile.min_stage_ignore_relation` | false | 手标了关系的人不受门槛限制 |
+
+---
+
 ## 1.3.1 · 2026-11-15
 
 > 小更新。1.3.0 发布后半天内补的三件事，都跟「永久记忆怎么判」和「模型怎么知道自己累」有关。
