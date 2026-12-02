@@ -879,10 +879,23 @@ class Proactive:
             except Exception as exc:
                 logger.debug(f"[congling] 代发{label}失败: {exc!r}")
         if kind == "private":
-            try:
-                await self._bump_affinity(session_id)
-            except Exception as exc:
-                logger.debug(f"[congling] 代发加好感失败: {exc!r}")
+            should_bump = True
+            if source == "fish":
+                try:
+                    peer = getattr(self.plugin, "peer", None)
+                    snap = peer.emotion() if peer is not None and hasattr(peer, "emotion") else {}
+                    if isinstance(snap, dict) and (
+                        snap.get("should_be_quiet")
+                        or str(snap.get("mode") or "") in ("angry", "shut", "wronged")
+                    ):
+                        should_bump = False
+                except Exception:
+                    pass
+            if should_bump:
+                try:
+                    await self._bump_affinity(session_id)
+                except Exception as exc:
+                    logger.debug(f"[congling] 代发加好感失败: {exc!r}")
 
         logger.info(f"[congling] 代发一句（source={source} umo={umo} 段数={len(sent)}）")
         return {"ok": True, "parts": len(sent)}

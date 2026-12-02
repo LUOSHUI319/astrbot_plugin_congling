@@ -238,12 +238,10 @@ class PersonaService:
             logger.debug("[congling] 拟人主链路已让位，跳过人格注入")
             return
 
-        # 人设文本始终交给框架；只追加两条恒定的行为规则。
-        layers = [SELF_ACTION_RULE, DREAM_RECALL_RULE]
+        # 人设文本始终交给框架；system_prompt 只保留恒定不变的自我行为规则，保前缀缓存。
+        # DREAM_RECALL_RULE 随作息归属动态开关，移入临时块避免切换归属时击穿 system_prompt 缓存。
+        layers = [SELF_ACTION_RULE]
 
-        # 静态人设（identity / style / taboos）每轮内容完全一样，留在 system_prompt
-        # 不影响前缀缓存；动态层（关系、状态、场景）每轮都变，必须走临时注入，
-        # 否则 system_prompt 每个请求都不同，prefix cache 全废 —— 这是上次审核打回的原因。
         block = "\n\n".join(layer for layer in layers if layer)
         if block:
             marker = "<!--congling:persona-->"
@@ -252,6 +250,11 @@ class PersonaService:
                 req.system_prompt = existing + f"\n\n{marker}\n{block}\n<!--congling:persona:end-->"
 
         dynamic: list[str] = []
+        peer = getattr(self.plugin, "peer", None)
+        # 判 dream 而不是 sleep：鱼开睡但关了做梦时，梦仍归从绫，这条规矩要留着。
+        fish_dream = bool(peer.fish_owns_dream()) if peer is not None and hasattr(peer, "fish_owns_dream") else False
+        if not fish_dream:
+            dynamic.append(DREAM_RECALL_RULE)
         relation = await self._relation_line(event)
         if relation:
             dynamic.append(relation)

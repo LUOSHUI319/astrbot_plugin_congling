@@ -21,8 +21,30 @@ from typing import Any
 
 from astrbot.api import logger
 
-#: 鱼主动说出去的话是她真做过的事，按「重要事实」存，别让遗忘曲线随手清掉
-REMEMBER_IMPORTANCE = 0.85
+#: 鱼主动发出的**日常**消息（晚安、停聊轻问、随口一句）按日常权重写入：
+#: 能被正常回忆到，但不会挤占核心用户画像事实的位置。
+REMEMBER_IMPORTANCE_DAILY = 0.45
+
+#: 鱼主动说出去的**事实性**内容（她答应过的事、真做过的事）按重要事实写入 ——
+#: 原来一刀切 0.85 会让「晚安」这类日常也占满重要档位，
+#: 一刀切 0.45 又会让「我答应过给你带糖」被遗忘曲线随手清掉。所以分两档判。
+REMEMBER_IMPORTANCE_FACT = 0.80
+
+#: 事实性判定的关键词（喂进来的是鱼已经生成好的一句话，没有类型标注可用）
+FACT_HINTS = (
+    "答应", "说好", "约好", "承诺", "记得", "别忘",
+    "今天去", "我刚", "已经", "明天要", "下周", "以后",
+    "买了", "做了", "写了", "发了", "存了", "改了",
+)
+
+
+def importance_of(text: str) -> float:
+    """按内容判这次写回该用哪一档权重。"""
+    body = str(text or "")
+    if any(hint in body for hint in FACT_HINTS):
+        return REMEMBER_IMPORTANCE_FACT
+    return REMEMBER_IMPORTANCE_DAILY
+
 
 #: 单次召回最多几条（鱼那边还会再按自己的预算截断）
 DEFAULT_LIMIT = 8
@@ -48,15 +70,29 @@ class FishBridge:
     def __init__(self, plugin: Any) -> None:
         self.plugin = plugin
 
-    # ---------------------------------------------------------------- 公共
-    async def recall(self, umo: str, query: str, limit: int = DEFAULT_LIMIT) -> str:
+    def _memory_available(self) -> Any | None:
         svc = getattr(self.plugin, "memory", None)
         if svc is None:
-            return ""
+            return None
         try:
             if not self.plugin.cfg.bool("memory.enabled", True):
-                return ""
+                return None
         except Exception:
+            return None
+        # 若本插件已将记忆让位给外部记忆插件（如 LivingMemory），协议直接返回空/False，绝不双写或读旧库
+        probe = getattr(self.plugin, "probe", None)
+        if probe is not None and callable(getattr(probe, "should_yield", None)):
+            try:
+                if probe.should_yield("memory"):
+                    return None
+            except Exception:
+                pass
+        return svc
+
+    # ---------------------------------------------------------------- 公共
+    async def recall(self, umo: str, query: str, limit: int = DEFAULT_LIMIT) -> str:
+        svc = self._memory_available()
+        if svc is None:
             return ""
         query = str(query or "").strip()
         if not query:
@@ -79,9 +115,10 @@ class FishBridge:
                 scope=scope,
                 subject=subject,
                 k=k,
-                # 跨会话：同一个人在不同房间里说过的话也该想起来。
-                # 传 True 是安全的——subject 已经把范围锁到这个人/这个群，
-                # 不会捞到别人的私聊（retriever 里还有一层受众过滤）。
+                # 跨会话交给配置决定：memory.cross_session_recall（总开关）与
+                # memory.cross_session_scope（off / same_user / whitelist / all）四档。
+                # 不要在这里硬编码 —— 群聊场景本身就拿不到 actor（retrieve._compat_refs
+                # 只对私聊填 actor_ref），天然不跨，硬写只会把 all / whitelist 两档架空。
                 cross_session=True,
             )
         except Exception as exc:
@@ -92,6 +129,9 @@ class FishBridge:
             return ""
         lines: list[str] = []
         for hit in hits:
+            # 过滤检索器在无相关命中时硬塞的高重要度兜底条目，配合鱼的心宁缺毋滥策略
+            if getattr(hit, "weak_related", False):
+                continue
             text = str(getattr(hit, "text", "") or "").strip()
             if not text:
                 continue
@@ -108,13 +148,8 @@ class FishBridge:
         return "\n".join(lines)
 
     async def remember(self, umo: str, text: str, ts: float | None = None) -> bool:
-        svc = getattr(self.plugin, "memory", None)
+        svc = self._memory_available()
         if svc is None:
-            return False
-        try:
-            if not self.plugin.cfg.bool("memory.enabled", True):
-                return False
-        except Exception:
             return False
 
         body = str(text or "").strip()
@@ -133,7 +168,7 @@ class FishBridge:
                 scope=scope,
                 subject=subject,
                 kind="fact",
-                importance=REMEMBER_IMPORTANCE,
+                importance=importance_of(body),
             )
             logger.debug(f"[congling] 已写入鱼的一句话（scope={scope} subject={subject}）")
             return True

@@ -48,6 +48,7 @@ PEER_WRITABLE: dict[str, dict[str, Any]] = {
 SELF_WRITABLE: dict[str, Any] = {
     "proactive.enabled": bool,
     "night.enabled": bool,
+    "close.enabled": bool,
     "compat.yield_emotion": bool,
     "memory.enabled": bool,
     "capability.enabled": bool,
@@ -80,13 +81,16 @@ WRITE_PLANS: dict[str, dict[str, tuple[tuple[str, str, Any], ...]]] = {
         "fish": (
             ("fish", "sleep.enabled", True),
             ("congling", "night.enabled", False),
+            ("congling", "close.enabled", False),
         ),
         "congling": (
             ("congling", "night.enabled", True),
+            ("congling", "close.enabled", True),
             ("fish", "sleep.enabled", False),
         ),
         "off": (
             ("congling", "night.enabled", False),
+            ("congling", "close.enabled", False),
             ("fish", "sleep.enabled", False),
         ),
     },
@@ -481,7 +485,7 @@ class Reconciler:
             inst = entry.get("instance")
             conf = entry.get("config")
             drivers = []
-            for name in ("emotion_snapshot", "fish_heart_recall", "fish_heart_remember"):
+            for name in ("emotion_snapshot", "fish_heart_capabilities"):
                 if callable(getattr(inst, name, None)):
                     drivers.append(name)
             # 诊断：实例到底是什么、上面有哪些相关方法。
@@ -491,6 +495,7 @@ class Reconciler:
                 debug["inst_type"] = type(inst).__name__ if inst is not None else None
                 debug["inst_module"] = type(inst).__module__ if inst is not None else None
                 debug["has_emotion_snapshot"] = hasattr(inst, "emotion_snapshot")
+                debug["has_capabilities"] = hasattr(inst, "fish_heart_capabilities")
                 debug["related_attrs"] = [
                     n for n in dir(inst)
                     if ("emotion" in n.lower() or "fish_heart" in n.lower() or "congling" in n.lower())
@@ -512,7 +517,7 @@ class Reconciler:
                 "drivers": drivers,
                 "debug": debug,
                 # 能被本插件代发的通道存在与否，决定表达那一项能不能真的收口
-                "accepts_send": callable(getattr(inst, "congling_send_proactive", None))
+                "accepts_send": callable(getattr(self.plugin, "fish_heart_send_proactive", None))
                 or callable(getattr(self.plugin, "congling_send_proactive", None)),
             }
         except Exception as exc:
@@ -639,7 +644,7 @@ class Reconciler:
 
         state = STATE_OK
         if authority == "fish":
-            if peer["present"] and their_sleep and not ours_night:
+            if peer["present"] and their_sleep and not ours_night and not ours_close:
                 state = STATE_OK
             elif not peer["present"]:
                 state = STATE_WARN
@@ -658,24 +663,38 @@ class Reconciler:
                     "text": "两套作息同时开着，会各算各的",
                     "key": "congling.night.enabled",
                 })
+            elif ours_close:
+                state = STATE_DRIFT
+                issues.append({
+                    "level": "mid",
+                    "text": "作息交给鱼，但从绫收线静默还开着（运行期已自动避让，建议点切换收口）",
+                    "key": "congling.close.enabled",
+                })
         elif authority == "congling":
             if ours_night and not their_sleep:
                 state = STATE_OK
             else:
                 state = STATE_DRIFT
                 issues.append({"level": "mid", "text": "意图是从绫管作息，但开关对不上", "key": "congling.night.enabled"})
+            if getattr(self.plugin, "night", None) is None:
+                state = STATE_WARN
+                issues.append({
+                    "level": "mid",
+                    "text": "长夜模块未随启动加载，重载插件后生效",
+                    "key": "congling.night.enabled",
+                })
+            if not ours_close:
+                issues.append({
+                    "level": "mid",
+                    "text": "收线静默关着 —— 你说晚安之后她还会继续接话",
+                    "key": "congling.close.enabled",
+                })
         else:
-            if not ours_night and not their_sleep:
+            if not ours_night and not their_sleep and not ours_close:
                 state = STATE_OK
             else:
                 state = STATE_WARN
-                issues.append({"level": "mid", "text": "意图关闭作息，但还有一边开着", "key": ""})
-        if not ours_close:
-            issues.append({
-                "level": "mid",
-                "text": "收线静默关着 —— 你说晚安之后她还会继续接话",
-                "key": "congling.close.enabled",
-            })
+                issues.append({"level": "mid", "text": "意图关闭作息，但还有一边或收线静默开着", "key": ""})
         return {"authority": authority, "state": state, "facts": facts, "issues": issues}
 
     def _item_state_line(self, peer: dict, theirs: Any) -> dict[str, Any]:
@@ -725,25 +744,44 @@ class Reconciler:
     def _item_memory(self, peer: dict, theirs: Any) -> dict[str, Any]:
         authority = self._authority({"key": "memory", "authority_key": "collab.authority_memory"})
         ours_on = _bool(_read(self.cfg, "memory.enabled", True), True)
-        our_yield = _bool(_read(self.cfg, "compat.yield_memory", False), False)
+        probe = getattr(self.plugin, "probe", None)
+        actually_yielded = bool(probe.should_yield("memory")) if probe is not None and hasattr(probe, "should_yield") else False
+        lm_present = (
+            bool(probe.present("astrbot_plugin_livingmemory"))
+            if probe is not None and hasattr(probe, "present")
+            else False
+        )
         recall = _bool(_read(theirs, "proactive.memory_recall", False), False) if peer["present"] else None
         plugins = _read(theirs, "proactive.memory_plugins", None) if peer["present"] else None
+        if peer["present"] and plugins is None:
+            plugins = []
         bridged = False
+        auto_bridged = False
         if isinstance(plugins, list):
             bridged = any("congling" in str(x) for x in plugins)
+            # 鱼的心 0.5.4+ 在 memory_plugins 留空且未命中 LivingMemory 时自动发现协议插件
+            if (
+                not plugins
+                and not actually_yielded
+                and not lm_present
+                and "fish_heart_capabilities" in (peer.get("drivers") or ())
+            ):
+                auto_bridged = True
 
         facts = [f"从绫记忆：{'开' if ours_on else '关'}"]
         issues: list[dict[str, str]] = []
-        if our_yield:
-            issues.append({
-                "level": "high",
-                "text": "从绫记忆已让位，但本机没有别的记忆插件在跑 —— 等于没有记忆",
-                "key": "congling.compat.yield_memory",
-            })
+        if actually_yielded:
+            providers = probe.providers("memory") if probe is not None and hasattr(probe, "providers") else []
+            facts.append(f"已让位给：{'、'.join(providers) or '外部记忆插件'}")
         if peer["present"]:
             facts.append(f"鱼开口前召回：{'开' if recall else '关'}")
-            facts.append(f"召回来源：{'从绫' if bridged else '未指向从绫'}")
-            if recall and not bridged:
+            if bridged:
+                facts.append("召回来源：从绫（白名单）")
+            elif auto_bridged:
+                facts.append("召回来源：从绫（自动发现）")
+            else:
+                facts.append("召回来源：未指向从绫")
+            if recall and not bridged and not auto_bridged and not actually_yielded:
                 issues.append({
                     "level": "mid",
                     "text": "鱼开着召回，但没指向从绫 —— 它读不到这边的记忆",
@@ -753,7 +791,20 @@ class Reconciler:
         state = STATE_OK if ours_on else STATE_WARN
         if issues and any(i["level"] == "high" for i in issues):
             state = STATE_DRIFT
-        return {"authority": authority, "state": state, "facts": facts, "issues": issues}
+        mem_connected = bool(
+            peer["present"]
+            and ours_on
+            and not actually_yielded
+            and recall
+            and (bridged or auto_bridged)
+        )
+        return {
+            "authority": authority,
+            "state": state,
+            "facts": facts,
+            "issues": issues,
+            "mem_connected": mem_connected,
+        }
 
     def _item_expression(self, peer: dict, theirs: Any) -> dict[str, Any]:
         authority = self._authority({"key": "expression", "authority_key": "collab.authority_expression"})
@@ -807,11 +858,17 @@ class Reconciler:
         return {"authority": authority, "state": state, "facts": facts, "issues": issues}
 
     # ------------------------------------------------------------ 数据流
-    def _flows(self, peer: dict, emotion: dict, yielding: bool) -> list[dict[str, Any]]:
-        has_emotion = bool(emotion)
+    def _flows(
+        self,
+        peer: dict,
+        emotion: dict,
+        yielding: bool,
+        *,
+        mem_connected: bool = False,
+    ) -> list[dict[str, Any]]:
+        has_emotion = bool(emotion) and emotion.get("enabled") is not False
         accept = _bool(_read(self.cfg, "collab.accept_peer_send", True), True)
         gate = _bool(_read(self.cfg, "collab.emotion_gate", False), False)
-        recall = _bool(_read(self._peer_cfg(), "proactive.memory_recall", False), False)
         return [
             {
                 "from": "情绪", "to": "状态自述",
@@ -830,8 +887,8 @@ class Reconciler:
             },
             {
                 "from": "记忆", "to": "情绪",
-                "ok": peer["present"] and recall,
-                "note": "通（开口前召回）" if (peer["present"] and recall) else "断",
+                "ok": bool(mem_connected),
+                "note": "通（开口前召回）" if mem_connected else "断",
             },
         ]
 
@@ -1047,6 +1104,21 @@ class Reconciler:
             except Exception as exc:
                 logger.debug(f"[congling] 记录协作意图失败: {exc!r}")
 
+        # 切到鱼管作息或关闭作息时，立即清理本插件内存残留的安静期与待入睡标记，
+        # 避免改完开关后仍需等到次日起床才解除收线拦截。
+        if key == "sleep" and value in ("fish", "off"):
+            night = getattr(self.plugin, "night", None)
+            if night is not None:
+                try:
+                    night.pending_sleep = None
+                    st_svc = getattr(night, "state", None)
+                    st_obj = getattr(st_svc, "state", None)
+                    if st_obj is not None:
+                        st_obj.quiet_until = 0
+                        st_obj.quiet_word = ""
+                except Exception as exc:
+                    logger.debug(f"[congling] 清理作息残留安静态失败: {exc!r}")
+
         return {"key": key, "value": value, "snapshot": snap, "written": written}
 
     def apply_preset(self, name: str) -> dict[str, Any]:
@@ -1090,15 +1162,37 @@ class Reconciler:
         payload = json.loads(target.read_text(encoding="utf-8"))
 
         result: dict[str, Any] = {"snapshot": snapshot_id, "restored": []}
+        missing = object()
         for side in ("congling", "fish"):
             data = payload.get(side)
             if not isinstance(data, dict):
                 continue
             conf = self._target_conf(side)
-            if conf is None or not hasattr(conf, "update"):
+            if conf is None or not hasattr(conf, "__setitem__"):
                 continue
             try:
-                # 整份覆盖：先把旧键清掉，避免残留上新配置里没有的键
+                if side == "fish":
+                    # 对端配置回滚严守 PEER_WRITABLE 白名单：绝不清空或覆写鱼的心其他配置键，
+                    # 防止擦掉用户后续修改的非协作项或升级新增项（如 sleep.early_sleep_chance）。
+                    table = PEER_WRITABLE.get("fish", {})
+                    touched = False
+                    for path, expected in table.items():
+                        val = _read(data, path, missing)
+                        if val is missing:
+                            continue
+                        if not self._type_ok(expected, val):
+                            continue
+                        self._deep_set(conf, path, val)
+                        touched = True
+                    if touched:
+                        save = getattr(conf, "save_config", None)
+                        if callable(save):
+                            save()
+                        result["restored"].append(side)
+                    continue
+                if not hasattr(conf, "update"):
+                    continue
+                # 本插件自身快照恢复：全量写回并同步到 Config 副本
                 for stale in list(conf.keys()):
                     try:
                         del conf[stale]
@@ -1108,11 +1202,26 @@ class Reconciler:
                 save = getattr(conf, "save_config", None)
                 if callable(save):
                     save()
-                if side == "congling":
-                    self.cfg.apply(data)
+                self.cfg.apply(data)
                 result["restored"].append(side)
             except Exception as exc:
                 logger.warning(f"[congling] 恢复 {side} 失败: {exc!r}")
+
+        # 快照回滚后若作息归鱼或长夜/收线均关，立即同步清理内存残留安静态与待入睡标记
+        try:
+            night = getattr(self.plugin, "night", None)
+            peer = getattr(self.plugin, "peer", None)
+            fish_sleep = bool(peer.fish_owns_sleep()) if peer is not None and hasattr(peer, "fish_owns_sleep") else False
+            both_off = not self.cfg.bool("night.enabled", False) and not self.cfg.bool("close.enabled", True)
+            if night is not None and (fish_sleep or both_off):
+                night.pending_sleep = None
+                st_svc = getattr(night, "state", None)
+                st_obj = getattr(st_svc, "state", None)
+                if st_obj is not None:
+                    st_obj.quiet_until = 0
+                    st_obj.quiet_word = ""
+        except Exception as exc:
+            logger.debug(f"[congling] 回滚后清理作息残留安静态失败: {exc!r}")
         return result
 
     # ------------------------------------------------------------ 外部插件清单
@@ -1269,6 +1378,7 @@ class Reconciler:
         items: list[dict[str, Any]] = []
         issues: list[dict[str, Any]] = []
         yielding = False
+        mem_connected = False
         for spec in ITEMS:
             key = spec["key"]
             try:
@@ -1279,6 +1389,8 @@ class Reconciler:
                           "facts": ["读取失败"], "issues": []}
             if key == "state_line":
                 yielding = bool(result.get("yielding"))
+            elif key == "memory":
+                mem_connected = bool(result.get("mem_connected"))
             row = {
                 "key": key,
                 "title": spec["title"],
@@ -1300,7 +1412,7 @@ class Reconciler:
             "peer": peer,
             "emotion": emotion,
             "items": items,
-            "flows": self._flows(peer, emotion, yielding),
+            "flows": self._flows(peer, emotion, yielding, mem_connected=mem_connected),
             "issues": issues,
             "snapshots": self.list_snapshots(5),
             "peers": self.peer_report(),

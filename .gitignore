@@ -1,0 +1,18 @@
+# AstrBot 是按「当前工作目录」建 data/ 的（astrbot.core.utils.astrbot_path），
+# 所以在插件目录里跑过脚本就会冒出 cmd_config.json / t2i_templates / plugin_data。
+# 里面是本机真实记忆库，绝不能进版本库、也不能进安装包。
+data/
+temp/
+
+# Python
+__pycache__/
+*.py[cod]
+
+# 编辑器
+.vscode/
+.idea/
+
+# 历史备份残留（真正的版本备份在 E:\AI工作区\congling_backups，见 tools/backup.py）
+*.bak
+*.bak_*
+_*_backup.txt

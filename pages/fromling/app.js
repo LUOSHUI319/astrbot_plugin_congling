@@ -1710,6 +1710,13 @@ function collabViewLedger(data) {
 
   const authorityMap = {};
   items.forEach((it) => { authorityMap[it.key] = it.authority; });
+  const emo = data.emotion || {};
+  const emoPairs = Object.entries(emo.drives || {})
+    .filter(([, v]) => typeof v === "number" && !Number.isNaN(v))
+    .sort((a, b) => b[1] - a[1]);
+  const emoTop = emoPairs[0];
+  const emoLow = emoPairs.length > 1 ? emoPairs[emoPairs.length - 1] : null;
+  const driveCn = (k) => COLLAB_DRIVE_CN[k] || k;
 
   const rows = items
     .map((row) => `<tr>
@@ -1756,10 +1763,10 @@ function collabViewLedger(data) {
 
     <h2 class="sec">当前情绪</h2>
     <div class="cb-line">
-      <b>${esc((data.emotion || {}).mode_cn || "—")}</b>
-      <span>责怪 ${esc(Math.round(Number((data.emotion || {}).blame) || 0))}</span>
-      <span>社交 ${esc(Math.round(Number(((data.emotion || {}).drives || {}).social) || 0))} 最高</span>
-      <span>压力 ${esc(Math.round(Number(((data.emotion || {}).drives || {}).stress) || 0))} 最低</span>
+      <b>${esc(emo.mode_cn || "—")}</b>
+      <span>责怪 ${esc(Math.round(Number(emo.blame) || 0))}</span>
+      ${emoTop ? `<span>${esc(driveCn(emoTop[0]))} ${esc(Math.round(emoTop[1]))} 最高</span>` : ""}
+      ${emoLow ? `<span>${esc(driveCn(emoLow[0]))} ${esc(Math.round(emoLow[1]))} 最低</span>` : ""}
     </div>
 
     <h2 class="sec">交接通道</h2>

@@ -17,6 +17,7 @@ HELP = (
     "/绫 忘掉 <词> —— 忘掉相关记忆\n"
     "/绫 空间 看 —— 看空间动态\n"
     "/绫 空间 发 <内容> —— 发一条说说\n"
+    "/绫 空间 回评 —— 现在就查一次新评论并回评\n"
     "/绫 兼容 —— 看和哪些插件共存\n"
     "/绫 调试 开/关 —— 决策日志"
 )
@@ -152,7 +153,22 @@ class Commands:
             content = " ".join(rest[1:]).strip()
             result = await self.plugin.qqext.qzone.publish(content)
             return result.get("text") or "没发出去"
-        return "用法：/绫 空间 看 或 /绫 空间 发 <内容>"
+        if sub in {"回评", "自动回评", "autoreply"}:
+            if not self.plugin.is_admin(event):
+                return "这个要管理员才能用"
+            autoreply = getattr(self.plugin.qqext, "qzone_autoreply", None)
+            if autoreply is None:
+                return "自动回评没就绪"
+            result = await autoreply.tick()
+            if not result.get("ok"):
+                return str(result.get("reason") or "这次没跑成")
+            if result.get("dry"):
+                return (
+                    f"查完了，{result.get('checked', 0)} 条新评论，"
+                    f"试运行没真发，生成的回复记在日志里了"
+                )
+            return f"查完了，{result.get('checked', 0)} 条新评论，回了 {result.get('replied', 0)} 条"
+        return "用法：/绫 空间 看 或 /绫 空间 发 <内容> 或 /绫 空间 回评"
 
     # ---------------------------------------------------------------- 其它
     def _compat(self) -> str:

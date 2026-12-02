@@ -750,11 +750,44 @@ class PageApi(MemoryResetMixin, ProactiveMixin, DiaryMixin, MemoryM3Mixin, Memor
             query = str(body.get("query") or body.get("q") or "").strip()
             if not query:
                 return _err("没有关键词")
-            hits = await self.plugin.memory.recall(
+            mem = self.plugin.memory
+            subject = str(body.get("subject") or "").strip()
+            k = max(1, min(60, int(body.get("k") or 8)))
+
+            if not subject:
+                # 面板搜索：全库，不按会话/主体过滤。
+                #
+                # 原来这里直接调 memory.recall(scope="user", subject="")，
+                # 而 recall 在「没有会话上下文」时会退到一条只查
+                # scope='global' 且排除所有私聊的兜底 SQL —— 那句在本库
+                # 只能捞到 1 条，于是搜什么都返回同一条，看起来像坏的。
+                # 面板本身有管理员鉴权，全库检索是合理的。
+                store = getattr(mem, "store", None)
+                if store is None:
+                    return _err("记忆库未就绪")
+                like = f"%{query}%"
+                # 不能 SELECT *：mem_atom 里有 embedding BLOB（4096 字节向量），
+                # dict(row) 后 JSON 序列化会拿它当 UTF-8 字符串解，直接抛
+                # "'utf-8' codec can't decode byte 0x86"。只取面板要用的列。
+                rows = await store.fetch_all(
+                    "SELECT id, text, kind, importance, confidence, decay, strength,"
+                    " mem_level, hit_count, created_at, session_id, session_kind,"
+                    " session_label, keywords, status, subject_id"
+                    " FROM mem_atom WHERE persona_id=? AND status='active'"
+                    " AND (text LIKE ? OR COALESCE(session_label,'') LIKE ?"
+                    "      OR COALESCE(kind,'') LIKE ?)"
+                    " ORDER BY (COALESCE(importance,0.5) * COALESCE(decay,1.0)) DESC, id DESC"
+                    " LIMIT ?",
+                    (self.cfg.persona_id, like, like, like, k),
+                ) or []
+                items = [dict(row) for row in rows]
+                return _ok({"items": items, "query": query, "scope": "all", "total": len(items)})
+
+            hits = await mem.recall(
                 query,
                 scope=str(body.get("scope") or "user"),
-                subject=str(body.get("subject") or ""),
-                k=int(body.get("k") or 8),
+                subject=subject,
+                k=k,
                 cross_session=bool(body.get("cross_session", True)),
             )
             items: list[dict[str, Any]] = []
@@ -765,7 +798,7 @@ class PageApi(MemoryResetMixin, ProactiveMixin, DiaryMixin, MemoryM3Mixin, Memor
                     items.append(dict(vars(hit)))
                 else:
                     items.append({"text": str(hit)})
-            return _ok({"items": items, "query": query})
+            return _ok({"items": items, "query": query, "scope": "recall", "total": len(items)})
         except Exception as exc:
             return _err(repr(exc)[:200])
 

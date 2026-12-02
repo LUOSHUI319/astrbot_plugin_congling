@@ -918,6 +918,30 @@
         "default": 2,
         "hint": "1~5 条。点过的说说不会再点第二次"
       },
+      "qzone_autoreply_own": {
+        "description": "自动回评自己说说下的评论",
+        "type": "bool",
+        "default": false,
+        "hint": "默认关。开着时按下面的间隔查一次自己最近 5 条说说，有新评论就用模型回一句；模型 5 次调不通就不回。只在空间主动行为是 intent 时才跑"
+      },
+      "qzone_autoreply_dry_run": {
+        "description": "自动回评只试运行不真发",
+        "type": "bool",
+        "default": true,
+        "hint": "开着时只在日志里写会回哪条、回什么，不真发、不记已回。确认没问题后再关掉它"
+      },
+      "qzone_autoreply_max": {
+        "description": "每天最多自动回评几条",
+        "type": "int",
+        "default": 5,
+        "hint": "1~20 条。每条评论只回一次，超了当天就停"
+      },
+      "qzone_autoreply_interval_min": {
+        "description": "自动回评间隔（分钟）",
+        "type": "int",
+        "default": 15,
+        "hint": "5~60 分钟，默认 15。间隔越短越及时，但空间接口有频控：5 分钟一轮一天约 1700 次请求，容易被限流甚至掉 cookie"
+      },
       "signature_auto_update": {
         "description": "自动更新个性签名",
         "type": "bool",

@@ -55,6 +55,13 @@ class DreamPlans:
 
     @memory_work
     async def plan_sleep(self) -> None:
+        peer = getattr(self.plugin, "peer", None)
+        if peer is not None and hasattr(peer, "fish_owns_dream"):
+            try:
+                if peer.fish_owns_dream():
+                    return
+            except Exception:
+                pass
         state = self.night.state.state
         if (self.mode == "live" or not self.dreamer.enabled or state.dream_skip
                 or state.mode != "asleep"):

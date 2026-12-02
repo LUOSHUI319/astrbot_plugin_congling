@@ -396,6 +396,15 @@ class Diary:
         state = getattr(getattr(night, "state", None), "state", None)
         if state is None:
             return ""
+        if not self.config.bool("night.enabled", False):
+            return ""
+        peer = getattr(self.plugin, "peer", None)
+        if peer is not None and hasattr(peer, "fish_owns_sleep"):
+            try:
+                if peer.fish_owns_sleep():
+                    return ""
+            except Exception:
+                pass
         try:
             bits = []
             if state.sleep_kind:

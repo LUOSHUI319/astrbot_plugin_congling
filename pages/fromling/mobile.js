@@ -320,6 +320,16 @@
   function ask(message, opts) {
     opts = opts || {};
     return new Promise(function (resolve) {
+      /* 这里必须防重入：closeSheet() 会触发 onClose → resolve(false)。
+         原来写成「先 closeSheet() 再 resolve(true)」，Promise 已经被
+         onClose 抢先 resolve(false)，点「确定」等于没点 ——
+         所有靠确认框的操作（忘掉记忆 / 删关系 / 叫她睡）全部失效。 */
+      var settled = false;
+      function done(value) {
+        if (settled) return;
+        settled = true;
+        resolve(value);
+      }
       openSheet({
         title: opts.title || "确认一下",
         body: '<p style="margin:4px 0 10px;font-size:14px;line-height:1.75;color:var(--m-ink-2)">' + esc(message) + "</p>",
@@ -328,10 +338,10 @@
           '<button class="m-btn ' + (opts.danger ? "is-danger" : "is-primary") + '" id="m-ask-yes" type="button">' +
           esc(opts.ok || "确定") + "</button>",
         onOpen: function () {
-          $("#m-ask-no").onclick = function () { closeSheet(); resolve(false); };
-          $("#m-ask-yes").onclick = function () { closeSheet(); resolve(true); };
+          $("#m-ask-no").onclick = function () { done(false); closeSheet(); };
+          $("#m-ask-yes").onclick = function () { done(true); closeSheet(); };
         },
-        onClose: function () { resolve(false); },
+        onClose: function () { done(false); },
       });
     });
   }

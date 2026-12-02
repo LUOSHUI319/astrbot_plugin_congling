@@ -37,7 +37,7 @@ from .humanize.delay import ReplyDelayer
 from .core.exc import exc_brief
 from .qqext.qzone_hint import MARKER as QZONE_HINT_MARKER, build_hint as build_qzone_hint
 
-PLUGIN_VERSION = "1.4.1"
+PLUGIN_VERSION = "1.4.6"
 PLUGIN_NAME = "从绫开始"
 
 # 钩子优先级（数值越小越晚执行）
@@ -149,6 +149,8 @@ class ConglingPlugin(Star):
         await self._safe_boot("memory", self._boot_memory)
         await self._safe_boot("diary", self._boot_diary)
         await self._safe_boot("proactive", self._boot_proactive)
+        # 在启动长夜前先刷新外部插件探测，避免作息已由鱼的心接管时启动期仍排产梦境
+        self.probe.refresh(force=True)
         await self._safe_boot("night", self._boot_night)
         await self._safe_boot("capability", self._boot_capability)
         await self._safe_boot("qqext", self._boot_qqext)
@@ -157,7 +159,6 @@ class ConglingPlugin(Star):
         await self._safe_boot("page_api", self._boot_page_api)
         await self._safe_boot("starmap", self._boot_starmap)
 
-        self.probe.refresh(force=True)
         logger.info(
             f"[congling] 已启动：人格={self.cfg.persona_name} "
             f"模式={self.cfg.str('compat.mode', 'auto')} "
@@ -169,6 +170,7 @@ class ConglingPlugin(Star):
         try:
             self.spawn_background(self._housekeeping())
             self.spawn_background(self._beat_loop())
+            self.spawn_background(self._autoreply_loop())
             if self.night is not None:
                 self.spawn_background(self._dream_loop())
         except RuntimeError:
@@ -239,9 +241,46 @@ class ConglingPlugin(Star):
         self.memory = MemoryService(self)
         await self.memory.start()
 
+    def _fish_owns_sleep(self) -> bool:
+        """作息/睡眠是否由鱼的心接管（管睡觉、说晚安、收线那一套）。"""
+        peer = getattr(self, "peer", None)
+        if peer is None or not hasattr(peer, "fish_owns_sleep"):
+            return False
+        try:
+            return bool(peer.fish_owns_sleep())
+        except Exception:
+            return False
+
+    def _fish_owns_dream(self) -> bool:
+        """做梦是否由鱼的心接管（排梦、投递梦、查梦工具那一套）。
+
+        与作息分开：鱼开睡但关了做梦时，梦仍归从绫，不能一起停。
+        """
+        peer = getattr(self, "peer", None)
+        if peer is None:
+            return False
+        if hasattr(peer, "fish_owns_dream"):
+            try:
+                return bool(peer.fish_owns_dream())
+            except Exception:
+                return False
+        return self._fish_owns_sleep()
+
     async def _boot_night(self) -> None:
-        # 长夜如梦没开、但收线静默开着时也要装起来：这时只有「说晚安就停」这一件事生效
-        if not self.cfg.bool("night.enabled", False) and not self.cfg.bool("close.enabled", True):
+        # 长夜与收线均关时，若启用了协作且对端（鱼的心）在场，仍以待机态加载 NightModule：
+        # 1) 让 _beat_loop 继续跑 catchup.step 释放历史未读记忆；
+        # 2) 让协作页后续热切回「从绫管作息」立刻生效，无需重启。
+        # 待机态在 night.start / on_message / _tick 中均已守卫，不排产梦、不拦截消息。
+        standby_for_collab = (
+            self.cfg.bool("collab.enabled", True)
+            and self.peer is not None
+            and self.peer.present("fish")
+        )
+        if (
+            not self.cfg.bool("night.enabled", False)
+            and not self.cfg.bool("close.enabled", True)
+            and not standby_for_collab
+        ):
             logger.info("[congling] 长夜如梦与收线静默都未启用")
             return
         from .night import NightModule
@@ -249,7 +288,8 @@ class ConglingPlugin(Star):
         night = NightModule(self)
         await night.start()
         self.night = night
-        await night.reconcile_dream_plans()
+        if not self._fish_owns_dream():
+            await night.reconcile_dream_plans()
 
     async def _boot_capability(self) -> None:
         if not self.cfg.bool("capability.enabled", True):
@@ -399,7 +439,7 @@ class ConglingPlugin(Star):
         await asyncio.sleep(120)
         while True:
             try:
-                if self.night is not None:
+                if self.night is not None and not self._fish_owns_dream():
                     await self.night.deliver_dream_plans()
                     await self.night.dream_tick()
             except asyncio.CancelledError:
@@ -407,6 +447,40 @@ class ConglingPlugin(Star):
             except Exception as exc:
                 logger.warning(f"[congling] 做梦任务出错: {exc!r}")
             await asyncio.sleep(300)
+
+    async def _autoreply_loop(self) -> None:
+        """空间自动回评的轻量快查，默认 15 分钟一轮。
+
+        只调 ``tick_fast``：读一次说说列表 + 每条的评论详情，按评论 id 跟上次比，
+        有新 id 才走完整检查（才调模型）。不能只看列表里的评论数——列表接口
+        的 cmtnum 只算顶层评论，嵌在回复下面的追评不涨这个数。
+
+        间隔可配（qq_extra.qzone_autoreply_interval_min），默认 15 分钟：
+        5 分钟一轮一天是 288 轮、约 1700 次空间接口请求，容易被频控；
+        掉 cookie 时报的是「协议端没给出空间 cookie」，看着像功能坏了。
+        """
+        await asyncio.sleep(60)  # 避开启动时的插件竞争
+        while True:
+            interval = 900
+            try:
+                minutes = int(self.cfg.int("qq_extra.qzone_autoreply_interval_min", 15))
+                interval = max(300, min(3600, minutes * 60))
+            except Exception:
+                pass
+            try:
+                ext = self.qqext
+                autoreply = getattr(ext, "qzone_autoreply", None) if ext is not None else None
+                if autoreply is not None and autoreply.enabled():
+                    result = await autoreply.tick_fast()
+                    if result.get("replied") or result.get("changed"):
+                        logger.info(f"[congling] 自动回评快查：{result}")
+                    elif not result.get("ok"):
+                        logger.debug(f"[congling] 自动回评快查跳过：{result.get('reason')}")
+            except asyncio.CancelledError:
+                return
+            except Exception as exc:
+                logger.warning(f"[congling] 自动回评快查出错: {exc_brief(exc)}")
+            await asyncio.sleep(interval)
 
     async def _purge_cache(self) -> None:
         cutoff = int(time.time()) - 7 * 86400
@@ -709,7 +783,11 @@ class ConglingPlugin(Star):
                 owner_private = bool(not event.get_group_id() and self.is_admin(event))
             except Exception:
                 pass  # 缺少可信受众信息只关闭正文，不跳过正常作息提示。
-            if self.night is not None and not has_temp_part(req, "<!--congling:night-->"):
+            if (
+                self.night is not None
+                and not self._fish_owns_sleep()
+                and not has_temp_part(req, "<!--congling:night-->")
+            ):
                 hint = self.night.prompt_hint(session_key=self.session_key(event), include_private=owner_private)
                 if hint:
                     add_temp_part(req, hint, "<!--congling:night-->")
@@ -799,7 +877,7 @@ class ConglingPlugin(Star):
                     return
             # 爬楼：醒来后的第一句，先把「等我翻翻」发出去，再走正式回复。
             # 必须在发送前做——原来放在 after_message_sent，句子生成完就丢了。
-            if self.night is not None:
+            if self.night is not None and not self._fish_owns_sleep():
                 try:
                     session_id = str(event.get_group_id() or event.get_sender_id() or "")
                     line = await self.night.take_crawl_line(session_id)
@@ -841,7 +919,7 @@ class ConglingPlugin(Star):
             except Exception as exc:
                 logger.debug(f"[congling] 记忆回写失败: {exc!r}")
         # 收线 / 爬楼：交给长夜模块判断现在该睡还是该先翻消息
-        if self.night is not None:
+        if self.night is not None and not self._fish_owns_sleep():
             try:
                 session_id = ""
                 try:
@@ -976,12 +1054,12 @@ class ConglingPlugin(Star):
     # 鱼的心（astrbot_plugin_fish_heart）用 callable(getattr(plugin, name)) 探测这两个方法，
     # 探测的是**插件实例**，所以必须挂在 ConglingPlugin 上，内部再委托给记忆服务。
     # 铁律：任何失败都返回空串 / False，绝不抛——鱼那边是 2.5 秒超时包着的。
-    async def fish_heart_recall(self, umo: str, query: str, candidates: int = 8) -> str:
+    async def fish_heart_recall(self, umo: str, query: str, limit: int = 8) -> str:
         """给鱼的心召回长期记忆。返回纯文本多行，或空串。"""
         try:
             from .memory.fish_bridge import FishBridge
 
-            return await FishBridge(self).recall(umo, query, candidates)
+            return await FishBridge(self).recall(umo, query, limit)
         except Exception as exc:
             logger.debug(f"[congling] fish_heart_recall 失败: {exc!r}")
             return ""
@@ -995,6 +1073,10 @@ class ConglingPlugin(Star):
         except Exception as exc:
             logger.debug(f"[congling] fish_heart_remember 失败: {exc!r}")
             return False
+
+    async def fish_heart_send_proactive(self, umo: str, text: str) -> bool:
+        """标准通用主动代发协议入口（优先被鱼的心 0.5.4+ 探测，委托至 congling_send_proactive）。"""
+        return await self.congling_send_proactive(umo, text)
 
     async def congling_send_proactive(self, umo: str, text: str) -> bool:
         """替鱼的心发送主动消息：经过本插件的守卫与分句，再归档。

@@ -14,6 +14,7 @@ from astrbot.api import logger
 from .avatar import AvatarService
 from .avatar_pool import AvatarPool
 from .qzone import QzoneBridge
+from .qzone_autoreply import QzoneAutoReply
 from .qzone_daily import QzoneDaily
 from .sticker_bridge import StickerBridge
 
@@ -24,6 +25,7 @@ class QQExt:
         self.config = plugin.cfg
         self.qzone = QzoneBridge(plugin)
         self.qzone_daily = QzoneDaily(plugin)
+        self.qzone_autoreply = QzoneAutoReply(plugin)
         self.avatar = AvatarService(plugin)
         self.avatar_pool = AvatarPool(plugin)
         self.sticker = StickerBridge(plugin)

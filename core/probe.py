@@ -51,6 +51,7 @@ class Probe:
         self.config = config
         self._present: dict[str, dict[str, Any]] | None = None
         self._stamp = 0.0
+        self._boot_at = time.time()
 
     # ------------------------------------------------------------ 探测
     def _scan(self) -> dict[str, dict[str, Any]]:
@@ -73,14 +74,18 @@ class Probe:
                         "module": module,
                         "tags": list(tags),
                         "activated": activated,
+                        "instance": getattr(meta, "star_cls", None),
                     }
         return found
 
     def refresh(self, force: bool = False) -> dict[str, dict[str, Any]]:
-        if self._present is not None and not force and (time.time() - self._stamp) < 300:
+        now = time.time()
+        # 开机前 60 秒无条件采用 10 秒短 TTL，避免其他插件先加载导致后加载的鱼的心被 300 秒缓存挡住
+        ttl = 10 if (now - self._boot_at) < 60 else 300
+        if self._present is not None and not force and (now - self._stamp) < ttl:
             return self._present
         self._present = self._scan()
-        self._stamp = time.time()
+        self._stamp = now
         if self._present:
             logger.info(
                 "[congling] 探测到外部插件: "
@@ -92,15 +97,51 @@ class Probe:
     def present(self, plugin_key: str) -> bool:
         return plugin_key in self.refresh()
 
+    def _live_instance(self, plugin_key: str, info: dict[str, Any]) -> tuple[bool, Any]:
+        """优先向 context 实时取最新插件实例，避免 300 秒缓存期内读到重载前的已终止旧对象。"""
+        getter = getattr(self.context, "get_registered_star", None)
+        if callable(getter):
+            try:
+                meta = getter(plugin_key)
+                if meta is not None:
+                    if not bool(getattr(meta, "activated", True)):
+                        return False, None
+                    return True, getattr(meta, "star_cls", None)
+            except Exception:
+                pass
+        return True, info.get("instance")
+
+    def _provider_active_for_tag(self, plugin_key: str, info: dict[str, Any], tag: str) -> bool:
+        if tag not in info.get("tags", ()):
+            return False
+        # 若对端实现了纯只读能力门牌（如鱼的心 0.5.4+），按实时能力判断，杜绝双空挡
+        if plugin_key == "astrbot_plugin_fish_heart":
+            active, inst = self._live_instance(plugin_key, info)
+            if not active:
+                return False
+            if inst is not None and not isinstance(inst, type):
+                fn = getattr(inst, "fish_heart_capabilities", None)
+                if callable(fn):
+                    try:
+                        caps = fn()
+                        if isinstance(caps, dict) and caps:
+                            if tag == "emotion":
+                                return bool(caps.get("emotion"))
+                    except Exception:
+                        pass
+        return True
+
     def has_capability(self, tag: str) -> bool:
-        for info in self.refresh().values():
-            if tag in info.get("tags", ()):
+        for key, info in self.refresh().items():
+            if self._provider_active_for_tag(key, info, tag):
                 return True
         return False
 
     def providers(self, tag: str) -> list[str]:
         return [
-            key for key, info in self.refresh().items() if tag in info.get("tags", ())
+            key
+            for key, info in self.refresh().items()
+            if self._provider_active_for_tag(key, info, tag)
         ]
 
     # ------------------------------------------------------------ 让位判定

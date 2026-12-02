@@ -58,11 +58,29 @@ class CapabilityRegistry:
     def unregister(self, name: str) -> None:
         self.caps.pop(name, None)
 
+    def _dream_tool_yielded(self) -> bool:
+        """做梦已由鱼的心接管时，停用本插件的 dream.recall，避免问梦穿帮。
+
+        注意判的是 fish_owns_dream() 而不是 fish_owns_sleep()：鱼开睡但关了
+        做梦时，梦应该仍归从绫，否则两边都不做梦。
+        """
+        peer = getattr(self.plugin, "peer", None)
+        if peer is None or not hasattr(peer, "fish_owns_dream"):
+            return False
+        try:
+            return bool(peer.fish_owns_dream())
+        except Exception:
+            return False
+
     def list(self) -> list[dict[str, Any]]:
         result: list[dict[str, Any]] = []
+        dream_yielded = self._dream_tool_yielded()
         for name, cap in self.caps.items():
             stat = self._stats.get(name, {})
             calls = int(stat.get("calls", 0))
+            avail = bool(cap.enabled) and bool(self.cfg_enabled())
+            if name == "dream.recall" and dream_yielded:
+                avail = False
             result.append(
                 {
                     "name": name,
@@ -76,8 +94,8 @@ class CapabilityRegistry:
                     "avg_ms": round(float(stat.get("total_ms", 0.0)) / calls, 1) if calls else 0.0,
                     "parameters": cap.parameters,
                     # 面板要显示"现在能不能用"：单独 enabled 不够，
-                    # 整个能力模块关掉时单个能力也调不动。
-                    "available": bool(cap.enabled) and bool(self.cfg_enabled()),
+                    # 整个能力模块关掉（或已让位给鱼的心）时单个能力也调不动。
+                    "available": avail,
                 }
             )
         return sorted(result, key=lambda item: (item["group"], item["name"]))
@@ -97,6 +115,8 @@ class CapabilityRegistry:
             return CapabilityResult(ok=False, text="这个能力没有启用", error="not_found")
         if not cap.enabled:
             return CapabilityResult(ok=False, text="这个能力暂时关掉了", error="disabled")
+        if name == "dream.recall" and self._dream_tool_yielded():
+            return CapabilityResult(ok=False, text="当前梦境由鱼的心负责", error="yielded")
         if cap.auth == "admin" and not admin:
             return CapabilityResult(ok=False, text="这个要管理员才行", error="forbidden")
 
@@ -146,7 +166,7 @@ class CapabilityRegistry:
     def _emotion_gate(self, name: str) -> CapabilityResult | None:
         """情绪 gate。返回 None 表示放行，否则返回一条拒答结果。
 
-        系数语义见 core/peer.py：0 直接拒绝，0~1 按概率拒绝。
+        系数语义见 core/peer.py：0 全拒，0~1 按该概率拒绝，>=1 全放行。
         拒答文案用她自己的口气（"这会儿正生气，没心情发说说"），
         而不是"操作失败"——模型看到前者会顺着演，看到后者会出戏。
         """
@@ -157,12 +177,13 @@ class CapabilityRegistry:
             factor, reason = peer.gate(name)
             if factor >= 1.0:
                 return None
-            if factor > 0.0 and random.random() >= factor:
-                return None
-            cap = self.caps.get(name)
-            text = reason or (cap.fallback if cap else "这个现在不太想弄")
-            logger.debug(f"[congling] 情绪 gate 拦下 {name}：{text}（系数 {factor}）")
-            return CapabilityResult(ok=False, text=text, error="emotion_gated")
+            # 系数是「拒绝概率」：random 落在 [0, factor) 就拦。
+            if factor <= 0.0 or random.random() < factor:
+                cap = self.caps.get(name)
+                text = reason or (cap.fallback if cap else "这个现在不太想弄")
+                logger.debug(f"[congling] 情绪 gate 拦下 {name}：{text}（拒绝概率 {factor}）")
+                return CapabilityResult(ok=False, text=text, error="emotion_gated")
+            return None
         except Exception as exc:
             logger.debug(f"[congling] 情绪 gate 异常（放行）: {exc!r}")
             return None
@@ -265,7 +286,10 @@ class CapabilityRegistry:
                 tool_set = ToolSet()
                 req.func_tool = tool_set
             existing = {tool.name for tool in getattr(tool_set, "tools", [])}
+            dream_yielded = self._dream_tool_yielded()
             for cap in self.caps.values():
+                if cap.name == "dream.recall" and dream_yielded:
+                    continue
                 tool_name = f"{TOOL_PREFIX}{cap.name.replace('.', '_')}"
                 if tool_name in existing:
                     continue

@@ -55,12 +55,27 @@ class NightModule:
         self.morning_dream: Any = None
         self._dream_event_id = ""
 
+    def _sleep_inactive(self) -> tuple[bool, bool]:
+        """返回 (fish_owns_sleep, both_off)。任一为真时本插件作息与收线均不应干预。"""
+        peer = getattr(self.plugin, "peer", None)
+        fish_sleep = bool(peer.fish_owns_sleep()) if peer is not None and hasattr(peer, "fish_owns_sleep") else False
+        both_off = not self.config.bool("night.enabled", False) and not self.config.bool("close.enabled", True)
+        return fish_sleep, both_off
+
     # ================================================================ 生命周期
     async def start(self) -> None:
         # 开关关着也读一遍：面板要显示「共几段」，而且万一开着之后第一段梦
         # 直接 append + save，会把以前存的梦整个覆盖掉
         await self.dreamer.load()
         await self.state.start()
+        fish_sleep, both_off = self._sleep_inactive()
+        if fish_sleep or both_off:
+            self.pending_sleep = None
+            if self.state.is_quiet():
+                await self.state.clear_quiet(reason="sleep_yielded" if fish_sleep else "close_disabled")
+            if self.state.state.is_asleep():
+                await self.state.wake_now(reason="sleep_yielded" if fish_sleep else "night_disabled")
+            return
         if self.state.state.mode == NIGHT_ASLEEP:
             await self.plans.plan_sleep()
 
@@ -73,6 +88,17 @@ class NightModule:
     # ================================================================ 消息入口
     async def on_message(self, msg: PerceivedMessage, *, self_id: str = "") -> dict[str, Any]:
         """睡眠期拦截 + 唤醒判定 + 收线判定。返回 state.on_message 的结果。"""
+        # 作息由鱼的心接管，或本插件长夜与收线静默均已关闭时：
+        # 绝不拦截消息（不触发 stop_event），并自动清理残留安静期/睡眠态，避免截胡对端。
+        fish_sleep, both_off = self._sleep_inactive()
+        if fish_sleep or both_off:
+            self.pending_sleep = None
+            if self.state.is_quiet():
+                await self.state.clear_quiet(reason="sleep_yielded" if fish_sleep else "close_disabled")
+            if self.state.state.is_asleep():
+                await self.state.wake_now(reason="sleep_yielded" if fish_sleep else "night_disabled")
+            return {"block": False, "hint": "作息已由鱼的心接管" if fish_sleep else "作息与收线均已关闭"}
+
         result = await self.state.on_message(msg, self_id=self_id)
 
         # 正在醒：先爬楼再说
@@ -371,6 +397,9 @@ class NightModule:
         consume=True 按事件、提示类型和会话消耗注入机会，不代表实际提及。
         consume=False 只提供持续状态，绝不返回醒来语气或梦境正文。
         """
+        fish_sleep, both_off = self._sleep_inactive()
+        if fish_sleep or both_off:
+            return ""
         state = self.state.state
         hints = self.state.wake_hints
         now = time.time()

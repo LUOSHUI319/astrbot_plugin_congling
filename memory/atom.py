@@ -152,11 +152,21 @@ class AtomStore:
         mark_on = True
         if night is not None and getattr(self.plugin, "cfg", None) is not None:
             try:
-                # 过渡期兼容：补读开关或老的爬楼开关任一开着都要打未读标记，
-                # 否则睡着期间的记忆会直接可召回，两种机制同时失效。
-                mark_on = (self.plugin.cfg.bool("night.catchup_enabled", True)
-                           or self.plugin.cfg.bool("night.crawl_enabled", True))
-                asleep_now = bool(mark_on and night.state.state.is_asleep())
+                peer = getattr(self.plugin, "peer", None)
+                fish_sleep = bool(peer.fish_owns_sleep()) if peer is not None and hasattr(peer, "fish_owns_sleep") else False
+                both_off = (
+                    not self.plugin.cfg.bool("night.enabled", False)
+                    and not self.plugin.cfg.bool("close.enabled", True)
+                )
+                if fish_sleep or both_off:
+                    mark_on = False
+                    asleep_now = False
+                else:
+                    # 过渡期兼容：补读开关或老的爬楼开关任一开着都要打未读标记，
+                    # 否则睡着期间的记忆会直接可召回，两种机制同时失效。
+                    mark_on = (self.plugin.cfg.bool("night.catchup_enabled", True)
+                               or self.plugin.cfg.bool("night.crawl_enabled", True))
+                    asleep_now = bool(mark_on and night.state.state.is_asleep())
             except Exception:
                 asleep_now = False
         if asleep_now:

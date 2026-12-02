@@ -199,6 +199,23 @@ class NightService:
                 await self.catchup.step(now)
             except Exception:
                 pass
+            peer = getattr(self.plugin, "peer", None)
+            fish_sleep = bool(peer.fish_owns_sleep()) if peer is not None and hasattr(peer, "fish_owns_sleep") else False
+            close_off = not self.config.bool("close.enabled", True)
+            if fish_sleep or close_off:
+                cleaned = False
+                if self.state.quiet_until:
+                    self.state.quiet_until = 0
+                    self.state.quiet_word = ""
+                    cleaned = True
+                if self.state.is_asleep():
+                    await self._do_wake(reason="sleep_yielded" if fish_sleep else "night_disabled")
+                    return ["wake_by_switch"]
+                # 只有真的清过残留才落盘：这段在每个 tick（60 秒）都会走到，
+                # 每次都 save 等于让鱼管作息期间每分钟写一次盘。
+                if cleaned:
+                    await self.save()
+                return []
             if self.state.is_asleep() and self.state.wake_at and now >= self.state.wake_at:
                 await self._do_wake(reason="natural")
                 return ["wake_natural"]
