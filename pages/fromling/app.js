@@ -4993,7 +4993,7 @@ async function renderQQ() {
     ${(() => {
       /* 按「要不要 cookie」分区：前两组的能力完全不碰登录态，
          空间那组离开 cookie 就是摆设。分区比罗列清楚得多。 */
-      const qe = settings.qq_extra || {};
+      const qe = (settings.config || {}).qq_extra || {};
       const on = (k) => !!qe[k];
       const card = (opt) => {
         const live = on(opt.key);

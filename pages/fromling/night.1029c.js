@@ -3193,7 +3193,7 @@ async function njQQ() {
   const canWrite = !!qzone.write_allowed;
 
   /* 按「要不要 cookie」分区铺卡片，每张卡挂一个开关 */
-  const qe = settings.qq_extra || {};
+  const qe = (settings.config || {}).qq_extra || {};
   const flag = (k) => !!qe[k];
   const qqCard = (opt) => {
     const live = flag(opt.key);
