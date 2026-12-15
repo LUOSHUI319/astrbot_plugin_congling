@@ -44,8 +44,8 @@
           var narrow = (window.innerWidth || document.documentElement.clientWidth || 0) <= 900;
           if (!phone && !(coarse && narrow)) return;
         }
-        var out = "./mobile.html";
-        if (q.get("skin") === "day" || q.get("skin") === "night") out += "?skin=" + q.get("skin");
+        var out = "./mobile.html?v=186hub";
+        if (q.get("skin") === "day" || q.get("skin") === "night") out += "&skin=" + q.get("skin");
         location.replace(out);
       } catch (e) {}
     })();
@@ -70,7 +70,8 @@
         <button class="nav-item is-active" data-view="overview" data-short="概览">概览</button>
         <button class="nav-item" data-view="changelog" data-short="更新">更新</button>
         <button class="nav-item" data-view="persona" data-short="人格">人格</button>
-        <button class="nav-item" data-view="behavior" data-short="行为">行为</button>
+        <button class="nav-item" data-view="hub" data-short="会话">会话</button>
+      <button class="nav-item" data-view="behavior" data-short="行为">行为</button>
         <button class="nav-item" data-view="memory" data-short="记忆">记忆</button>
         <button class="nav-item" data-view="people" data-short="人物">人物</button>
         <button class="nav-item" data-view="night" data-short="长夜">长夜</button>
@@ -110,8 +111,9 @@
     </main>
   </div>
   <!-- night.js 要先于 app.js 执行：app.js 的 render 会在这里找 nj* 函数 -->
-  <script src="./night.1029c.js?v=203" defer></script>
-  <script src="./app.1029c.js?v=203" defer></script>
+  <script src="./life-overview.js?v=149" defer></script>
+  <script src="./night.1029c.js?v=150hub1" defer></script>
+  <script src="./app.1029c.js?v=150hub7" defer></script>
   <script src="./skin-switch.1031.js?v=131" defer></script>
 
   <!-- 手机端专用界面（mobile.html）的唯一入口。
@@ -141,6 +143,6 @@
       .mobile-entry { display: inline-flex; }
     }
   </style>
-  <a class="mobile-entry" href="./mobile.html?v=184" title="打开手机版界面">手机版 ›</a>
+  <a class="mobile-entry" href="./mobile.html?v=186hub" title="打开手机版界面">手机版 ›</a>
 </body>
 </html>

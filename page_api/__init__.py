@@ -26,6 +26,7 @@ from .memory_v2 import MemoryV2Mixin
 from .memory_reset import MemoryResetMixin
 from .proactive import ProactiveMixin
 from .relation import RelationMixin
+from .life_memory import LifeMemoryMixin
 
 PAGE_API_PREFIX = "/astrbot_plugin_congling/page"
 """必须与 metadata.yaml 的 name 完全一致。
@@ -234,7 +235,7 @@ def _schema_groups(config: Any) -> list[dict[str, Any]]:
 
 
 class PageApi(MemoryResetMixin, ProactiveMixin, DiaryMixin, MemoryM3Mixin, MemoryV2Mixin,
-              RelationMixin, CollabMixin, AdminMixin):
+              RelationMixin, CollabMixin, LifeMemoryMixin, AdminMixin):
     def __init__(self, plugin: Any) -> None:
         self.plugin = plugin
         self.cfg = plugin.cfg
@@ -317,6 +318,8 @@ class PageApi(MemoryResetMixin, ProactiveMixin, DiaryMixin, MemoryM3Mixin, Memor
     def register_routes(self) -> None:
         register = self.plugin.context.register_web_api
         routes = [            ("/overview", self.overview, ["GET"]),
+            ("/hub/state", self.hub_state, ["GET"]),
+            ("/hub/save", self.hub_save, ["POST"]),
             ("/persona", self.get_persona, ["GET"]),
             ("/persona/save", self.save_persona, ["POST"]),
             ("/persona/rollback", self.rollback_persona, ["POST"]),
@@ -368,6 +371,8 @@ class PageApi(MemoryResetMixin, ProactiveMixin, DiaryMixin, MemoryM3Mixin, Memor
             ("/memory/level/set", self.memory_set_level, ["POST"]),
             ("/memory/forgetting", self.memory_forgetting, ["GET"]),
             ("/memory/forgetting/save", self.memory_forgetting_save, ["POST"]),
+            ("/memory/protect", self.memory_protect, ["GET"]),
+            ("/memory/protect/save", self.memory_protect_save, ["POST"]),
             ("/memory/subjects", self.memory_subjects, ["GET"]),
             # ---- 0.6.0 记忆三板块
             ("/memory/m3/overview", self.memory_m3_overview, ["GET"]),
@@ -415,6 +420,15 @@ class PageApi(MemoryResetMixin, ProactiveMixin, DiaryMixin, MemoryM3Mixin, Memor
             ("/collab/preset", self.collab_preset, ["POST"]),
             ("/collab/snapshots", self.collab_snapshots, ["GET"]),
             ("/collab/restore", self.collab_restore, ["POST"]),
+            # ---- 1.4.7 生活（手札协作）
+            ("/collab/life", self.collab_life, ["GET"]),
+            ("/collab/life/toggle", self.collab_life_toggle, ["POST"]),
+            # ---- 1.4.8 生活记忆（从生活插件同步过来的手札）
+            ("/life-memory/state", self.life_memory_state, ["GET"]),
+            ("/life-memory/sync", self.life_memory_sync, ["POST"]),
+            ("/life-memory/inject", self.life_memory_inject, ["POST"]),
+            ("/life-memory/list", self.life_memory_list, ["GET"]),
+            ("/life-memory/item", self.life_memory_item, ["GET"]),
             # ---- 群管（禁言 / 撤回 / 进群欢迎）
             ("/admin/overview", self.admin_overview, ["GET"]),
             ("/admin/welcome/save", self.admin_save_welcome, ["POST"]),
@@ -432,6 +446,16 @@ class PageApi(MemoryResetMixin, ProactiveMixin, DiaryMixin, MemoryM3Mixin, Memor
                 logger.warning(f"[congling] 注册页面接口失败 {path}: {exc!r}")
 
     # ================================================================ 概览
+    async def hub_state(self):
+        return _ok(await self.plugin.hub.state())
+
+    async def hub_save(self):
+        try:
+            await self.plugin.hub.configure(await _body())
+        except ValueError as exc:
+            return _err(str(exc))
+        return _ok({'saved':True})
+
     async def overview(self) -> dict[str, Any]:
         try:
             stats = await self.plugin.store.stats()

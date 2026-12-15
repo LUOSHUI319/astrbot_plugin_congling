@@ -150,6 +150,7 @@ def build_data() -> dict:
         "page/memory/forgetting": {
             "mode": "balanced",
             "label": "均衡（默认）",
+            "protected": False,
             "days": 45,
             "archive_ratio": 0.45,
             "forget_ratio": 0.12,
@@ -158,6 +159,13 @@ def build_data() -> dict:
             "modes": ["off", "dream", "balanced", "ebbinghaus"],
             "series": {str(lv): [max(0.02, 1 - i / 60.0) for i in range(46)] for lv in range(1, 6)},
             "review_days": {str(lv): lv * 5 for lv in range(0, 6)},
+        },
+        "page/memory/protect": {
+            "enabled": False,
+            "active": 1534,
+            "archived": 5864,
+            "forgotten": 1431,
+            "last_restored": {"at": 1797050000, "count": 5864, "include_forgotten": False},
         },
         "page/memory/subjects": {
             "items": [

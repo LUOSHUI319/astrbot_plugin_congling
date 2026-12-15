@@ -31,6 +31,7 @@ from astrbot_plugin_congling.page_api import PAGE_API_PREFIX
 SKIP = {
     "memory_list",
     "memory_search",
+    "memory_protect_save",
     "inbox",
     "settings",
     "save_persona",

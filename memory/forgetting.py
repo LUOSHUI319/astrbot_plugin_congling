@@ -62,11 +62,28 @@ class ForgettingCurve:
             return 1.5
         return max(1.0, min(3.0, self.config.float("memory.forgetting.hit_boost", 1.5)))
 
+    @property
+    def protected(self) -> bool:
+        """整体记忆保护。
+
+        开关一开，全库都不参与衰减——不看档位、不看阈值、不看等级。
+        放在曲线这一层而不是只写在维护任务里，是为了让面板的模拟曲线也跟着
+        变成一条平的 100%：否则画着往下掉、实际不掉，看着像坏了。
+        """
+        if self.config is None:
+            return False
+        try:
+            return bool(self.config.bool("memory.protect_all", False))
+        except Exception:
+            return False
+
     # ------------------------------------------------------------ 计算
     def decay_at(self, level: int, days: float, hits: int = 0) -> float:
         """某条记忆在「days 天没被想起」之后的保留率。"""
         level = max(0, min(5, int(level or 0)))
         if level == 0:
+            return 1.0
+        if self.protected:
             return 1.0
         days = max(0.0, float(days))
         mode = self.mode
@@ -102,6 +119,10 @@ class ForgettingCurve:
         """过多少天该重新评估一次（不为 0 才有意义）。"""
         level = max(0, min(5, int(level or 0)))
         if level == 0:
+            return 0
+        if self.protected:
+            # 保护期间不存在「该复习」：强度不会掉，复习也没意义，
+            # 留着这个数只会在面板上挂一堆永远还不掉的待复习。
             return 0
         if self.mode == "ebbinghaus":
             base = S_BASE.get(level, 7) * min(
@@ -158,6 +179,7 @@ class ForgettingCurve:
         return {
             "mode": self.mode,
             "label": self.label(),
+            "protected": self.protected,
             "days": days,
             "archive_ratio": self.archive_ratio,
             "forget_ratio": self.forget_ratio,

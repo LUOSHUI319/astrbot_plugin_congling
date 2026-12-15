@@ -38,6 +38,43 @@ _QUESTION_TAIL = ("吗", "？", "?", "呢", "什么时候", "几点了", "在哪
 # 命中词后面紧跟这些字，多半是在说某个名词（晚安曲、拜拜歌）
 _NOUN_AFTER = ("曲", "歌", "片", "剧", "书", "会", "餐", "班", "店", "场", "服", "舞")
 
+# 一句道别长不过这个数。超过就整段不当收线看——转发展开的记录、
+# 粘过来一整段文字里都会出现收线词，那不是此刻的道别。
+MAX_CLOSING_CHARS = 80
+
+# 「带第一人称就算收线」只在这长度以内生效（「那我先睡了啊」这种口语短句）
+FIRST_PERSON_MAX = 24
+
+
+def spoken_text(msg: Any) -> str:
+    """这条消息里「本人打出来的字」。
+
+    不能直接拿 `msg.text`：那是**所有块**拼起来的（见 perception/render.py 的
+    blocks_to_text），而下面这三样都会把别人的话混进来——
+
+      - 引用块：`_handle_quote` 把被引用原文写进了 block.text
+        （`[引用 从绫：晚安]`），对方只是引了她之前那句晚安，也会命中；
+      - 合并转发块：展开后的整段记录直接替换了 block.text；
+      - 图片描述 / 语音转写：别人图里、语音里的字。
+
+    这些都是**上下文**，不是对方此刻说的话。收线判定只认后者。
+
+    blocks 为空时退回 `msg.text`：手工构造的消息（测试、别的入口）没有块信息。
+    """
+    blocks = getattr(msg, "blocks", None) or []
+    if not blocks:
+        return str(getattr(msg, "text", "") or "").strip()
+    parts: list[str] = []
+    for block in blocks:
+        kind = str(getattr(block, "kind", "") or "")
+        # 纯文字块，以及认不出组件时兜下来的 unknown（有 text 的那类）
+        if kind not in ("text", "unknown"):
+            continue
+        text = str(getattr(block, "text", "") or "").strip()
+        if text:
+            parts.append(text)
+    return " ".join(parts).strip()
+
 
 def _strength_words(config: Any) -> tuple[list[str], list[str], list[str]]:
     """默认词 + 配置词合并，而不是配置整表覆盖。
@@ -140,6 +177,11 @@ def is_closing(text: str, config: Any) -> tuple[bool, str, str]:
     if not body:
         return False, "", ""
 
+    # 0. 一整段话不是一句道别。超过上限直接放过，连词都不匹配——
+    #    转发展开的聊天记录、粘过来的一大段，都可能既有「晚安」又有「我」。
+    if len(body) > MAX_CLOSING_CHARS:
+        return False, "", ""
+
     strength, word = match_strength(body, config)
     if not strength:
         return False, "", ""
@@ -162,10 +204,13 @@ def is_closing(text: str, config: Any) -> tuple[bool, str, str]:
             return True, strength, word
         return False, "", ""
 
-    # 4. 强/中档：整句很短，或者带第一人称，或者就在句末
+    # 4. 强/中档：整句很短，或者带第一人称（限短句），或者就在句末
     if _is_short_and_bare(body, word):
         return True, strength, word
-    if any(marker in body for marker in _FIRST_PERSON):
+    # 以前这条没有长度限制：一段转发展开的聊天记录、一大段粘贴过来的文字，
+    # 只要里面既有「我」又有「晚安」就判成收线，等于把别人的旧话当此刻道别。
+    # 带第一人称的道别是口语短句（「那我先睡了啊」），长不了。
+    if len(body) <= FIRST_PERSON_MAX and any(marker in body for marker in _FIRST_PERSON):
         return True, strength, word
     if body.rstrip(" \t，,。.!！~～").endswith(word):
         return True, strength, word

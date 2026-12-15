@@ -15,6 +15,7 @@ reconciler 是纯同步的规则判定，一条 SQL 都不该有；这里本来�
 
 from __future__ import annotations
 
+import asyncio
 import time as _time
 from typing import Any
 
@@ -86,6 +87,13 @@ class CollabMixin:
         except Exception as exc:
             logger.debug(f"[congling] 协作统计失败: {exc!r}")
             data["stats"] = {}
+
+        # 生活协作也单独兜住：没装生活 / 生活没起来，都不该拖垮整页
+        try:
+            data["life"] = await self._life_state()
+        except Exception as exc:
+            logger.debug(f"[congling] 生活协作体检失败: {exc!r}")
+            data["life"] = {}
         return _ok(data)
 
     async def collab_probe(self) -> dict[str, Any]:
@@ -170,6 +178,63 @@ class CollabMixin:
         except Exception as exc:
             logger.warning(f"[congling] 协作回滚失败: {exc!r}")
             return _err(f"回滚失败：{exc}")
+
+    # ------------------------------------------------------------ 生活（手札协作）
+    async def _life_state(self) -> dict[str, Any]:
+        """体检只问开关、版本和人格；绝不请求手札或推算授权总数。"""
+        import asyncio
+        from ..core.peer_read11 import diary_link
+        out = dict(installed=False, version='', grants=None, notes=[], match=False, persona='',
+                   solo_persona='', use_congling=None, diary_enabled=self.cfg.bool('diary.enabled', False),
+                   life_diary=self.cfg.bool('collab.life_diary', False),
+                   cooperate=self.cfg.bool('basic.enabled', True) and self.cfg.bool('collab.enabled', True))
+        try:
+            row = self.plugin.peer.scan(force=True).get('life', {})
+            out.update(installed=bool(row), version=row.get('version', ''))
+            inst, pid, status = await asyncio.wait_for(diary_link(self.plugin), .5)
+            if inst is not None and inst is row.get('instance'):
+                out.update(persona=pid or '', solo_persona=status.get('persona') or '',
+                           use_congling=status.get('enabled') is True, match=bool(pid and pid == status.get('persona')))
+        except Exception:
+            pass
+        return out
+
+    async def collab_life(self) -> dict[str, Any]:
+        """GET /collab/life —— 生活协作体检，配合 /collab/state 用。"""
+        try:
+            return _ok({"life": await self._life_state()})
+        except Exception as exc:
+            return _err(f"生活状态没取到：{exc}")
+
+    async def collab_life_toggle(self) -> dict[str, Any]:
+        """POST /collab/life/toggle  body: {enabled: bool}
+
+        只写从绫自己的 collab.life_diary，不碰生活的任何配置——
+        跨插件写配置是 reconciler 的地盘，这里不开第二个口子。
+        """
+        try:
+            body = await _body()
+            if "enabled" not in body:
+                return _err("缺少 enabled")
+            enabled = bool(body.get("enabled"))
+            raw = getattr(self.plugin, "raw_config", None)
+            if isinstance(raw, dict):
+                group = raw.get("collab")
+                if not isinstance(group, dict):
+                    group = {}
+                    raw["collab"] = group
+                group["life_diary"] = enabled
+                save = getattr(raw, "save_config", None)
+                if callable(save):
+                    try:
+                        save()
+                    except Exception as exc:
+                        logger.warning(f"[congling] 写配置失败: {exc!r}")
+            self.cfg.apply({"collab": {"life_diary": enabled}})
+            return _ok({"enabled": enabled, "life": await self._life_state()})
+        except Exception as exc:
+            logger.warning(f"[congling] 切换生活协作失败: {exc!r}")
+            return _err(f"没改成：{exc}")
 
     # ---------------------------------------------------------------- 统计
     async def _collab_stats(self) -> dict[str, Any]:

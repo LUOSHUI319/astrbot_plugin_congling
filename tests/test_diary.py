@@ -50,6 +50,7 @@ CREATE TABLE mem_diary(
   mood TEXT DEFAULT '',
   tags TEXT DEFAULT '[]',
   refs TEXT DEFAULT '[]',
+  life_refs TEXT DEFAULT '[]',
   affinity_subject TEXT DEFAULT '',
   affinity_score REAL DEFAULT 0,
   pinned INTEGER DEFAULT 0,
@@ -185,6 +186,32 @@ GOOD_JSON = json.dumps(
 
 
 class DiaryTest(unittest.TestCase):
+    def test_life_only_then_revoke(self):
+        from types import SimpleNamespace
+        plugin = FakePlugin(payload=GOOD_JSON, atoms=0)
+        state = {'valid':True}
+        async def name(): return '洛水'
+        async def view(persona, start, end, check):
+            if check is not None: return state['valid'] and check==['ref-one']
+            return [{'ref':'ref-one','text':'一张旧车票'}]
+        plugin.cfg=Config({'diary':{'enabled':True},'collab':{'enabled':True,'life_diary':True}})
+        plugin.persona=SimpleNamespace(display_name=name)
+        row = {'name':'洛水'}
+        async def default(): return row
+        inst = SimpleNamespace(life_day_view=view, life_diary_status_v1=lambda:dict(v=1,persona='洛水',enabled=True))
+        plugin.context = SimpleNamespace(persona_manager=SimpleNamespace(personas_v3=[row],
+            get_persona_v3_by_id=lambda pid:row, get_default_persona_v3=default),
+            get_all_stars=lambda:[SimpleNamespace(name='astrbot_plugin_life',activated=True,star_cls=inst)])
+        d=Diary(plugin)
+        row=run(d.compose())
+        self.assertTrue(row['life_refs']);self.assertIn('一张旧车票',plugin.models.last_prompt)
+        self.assertEqual(run(d.latest_snippet()),'')
+        state['valid']=False
+        self.assertTrue(run(d.get(day_key_of()))['withheld'])
+        self.assertTrue(run(d.detail(row['id']))['withheld'])
+        self.assertTrue(run(d.list())[0]['withheld'])
+        self.assertTrue(run(d.compose())['withheld']);self.assertEqual(plugin.models.calls,1)
+
     def test_writes_one_entry_with_refs(self) -> None:
         plugin = FakePlugin(payload=GOOD_JSON)
         diary = Diary(plugin)

@@ -253,6 +253,87 @@ class MemoryV2Mixin:
         except Exception as exc:
             return _err(repr(exc)[:200])
 
+    # ------------------------------------------------------------ 记忆保护
+    async def memory_protect(self) -> dict[str, Any]:
+        """记忆保护的当前状态 + 各状态条数，给面板那颗按钮用。"""
+        try:
+            store = self.plugin.store
+            row = await store.fetch_one(
+                "SELECT SUM(CASE WHEN status='active' THEN 1 ELSE 0 END) AS active,"
+                " SUM(CASE WHEN status='archived' THEN 1 ELSE 0 END) AS archived,"
+                " SUM(CASE WHEN status='forgotten' THEN 1 ELSE 0 END) AS forgotten "
+                "FROM mem_atom"
+            ) or {}
+            try:
+                last = await store.kv_get("memory:protect_restored", {}) or {}
+            except Exception:
+                last = {}
+            return _ok(
+                {
+                    "enabled": bool(self.cfg.bool("memory.protect_all", False)),
+                    "active": int(row.get("active") or 0),
+                    "archived": int(row.get("archived") or 0),
+                    "forgotten": int(row.get("forgotten") or 0),
+                    "last_restored": last if isinstance(last, dict) else {},
+                }
+            )
+        except Exception as exc:
+            logger.warning(f"[congling] 读记忆保护状态失败: {exc!r}")
+            return _err(repr(exc)[:200])
+
+    async def memory_protect_save(self) -> dict[str, Any]:
+        """开关记忆保护。
+
+        打开时顺手把归档的全部捞回 active——这是「保护」这个词的实际含义：
+        不只是以后别再淡忘，已经淡忘出去的也一并要回来。
+        归档原本是「冻住时间」，捞回来还是原来那个分；但既然整体不衰减了，
+        强度直接复位到 1，免得关掉开关那天一起塌下来。
+        """
+        try:
+            body = await _body()
+            if "enabled" not in body:
+                return _err("缺 enabled")
+            enabled = bool(body["enabled"])
+            include_forgotten = bool(body.get("include_forgotten", False))
+            store = self.plugin.store
+            restored = 0
+            if enabled:
+                statuses = ("archived", "forgotten") if include_forgotten else ("archived",)
+                marks = ",".join("?" for _ in statuses)
+                # execute() 只回 lastrowid，行数得自己先数
+                restored = int(
+                    await store.scalar(
+                        f"SELECT COUNT(*) FROM mem_atom WHERE status IN ({marks})",
+                        statuses,
+                        0,
+                    )
+                    or 0
+                )
+                if restored:
+                    await store.execute(
+                        f"UPDATE mem_atom SET status='active', decay=1.0, next_review_at=0 "
+                        f"WHERE status IN ({marks})",
+                        statuses,
+                    )
+                try:
+                    await store.kv_set(
+                        "memory:protect_restored",
+                        {
+                            "at": int(time.time()),
+                            "count": restored,
+                            "include_forgotten": include_forgotten,
+                        },
+                    )
+                except Exception:
+                    pass
+            await self._save_cfg({"memory": {"protect_all": enabled}})
+            if restored:
+                logger.info(f"[congling] 记忆保护已打开，捞回归档记忆 {restored} 条")
+            return _ok({"enabled": enabled, "restored": restored})
+        except Exception as exc:
+            logger.warning(f"[congling] 切换记忆保护失败: {exc!r}")
+            return _err(repr(exc)[:200])
+
     # ------------------------------------------------------------ 用户识别库
     async def memory_subjects(self) -> dict[str, Any]:
         try:

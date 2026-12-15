@@ -1426,6 +1426,17 @@ function collabStyle() {
     text-shadow: none;
   }
 
+  /* ---------------- 生活插件子页（开发中）的页头 ---------------- */
+  .cb-dev-hero{display:flex;flex-direction:column;gap:9px;padding:20px 22px;margin-bottom:18px;
+    background:var(--panel);border:1px solid var(--line);border-left:3px solid var(--cb-cl);
+    border-radius:var(--cb-r1);box-shadow:var(--cb-lv1)}
+  .cb-dev-hero h1{margin:0;font-size:19px;font-weight:700;letter-spacing:.02em;color:var(--ink)}
+  .cb-dev-hero p{margin:0;font-size:13px;line-height:1.75;color:var(--ink-soft)}
+  .cb-dev-tag{display:inline-flex;align-items:center;gap:6px;align-self:flex-start;
+    padding:3px 11px;border-radius:999px;font-size:11.5px;font-weight:600;letter-spacing:.06em;
+    color:var(--cb-cl);background:var(--cb-cl-soft);border:1px solid var(--cb-cl-line)}
+  .cb-dev-tag i{width:6px;height:6px;border-radius:50%;background:currentColor;font-style:normal}
+
   @media(max-width:820px){
     .cb-mood{grid-template-columns:1fr}
     .cb-items{grid-template-columns:1fr}
@@ -2150,6 +2161,133 @@ function collabSnapTable(snapshots) {
     <div class="cb-tip">回滚会把两边配置整份还原到那一刻，只留最近 20 份。</div>`;
 }
 
+/* ---------------- 生活 · 手札协作 ----------------
+   1.4.7 起从绫可以选「生活」里逐条授权的手札来写日记。这三道闸分散在两个
+   插件里（从绫 collab.life_diary / 生活 use_congling / 两边人格同名），
+   少一道就什么都传不过去，所以在这一页并排摊开，省得来回翻配置页对名字。 */
+function collabLifeBlock(life) {
+  life = life || {};
+  /* 页面先于后端更新时（刷了浏览器但没重载插件）别让人对着死按钮点 */
+  if (life.backend_stale) {
+    return `<h2 class="sec">生活 · 手札协作 <span class="cb-count">待重载</span></h2>
+      <div class="cb-lv2 cb-bl"><div class="cb-bl-row is-warn"><div>
+        <div class="cb-bl-title">后端还没更新<span>页面先到了，插件还在跑旧接口</span></div>
+        <div class="cb-facts" style="border-top:0;padding-top:0">重载一次「从绫开始」，或者重启 AstrBot，这里才会出现开关和体检结果。</div>
+      </div></div></div>`;
+  }
+  const installed = !!life.installed;
+  const on = !!life.life_diary;
+  const useC = life.use_congling;
+  const match = !!life.match;
+  const grants = life.grants;
+  const known = useC !== null && useC !== undefined;
+  const grantKnown = grants !== null && grants !== undefined;
+  const path = on && !!useC && match && life.diary_enabled && life.cooperate;
+
+  const kv = (label, ok, text) => `<div class="cb-mood-kv">
+      <span class="k">${esc(label)}</span>
+      <span class="v"><span class="cb-dot${ok ? " ok" : ""}" style="display:inline-block;vertical-align:middle;margin-right:7px"></span>${text}</span>
+    </div>`;
+
+  const steps = [
+    kv("从绫允许选生活手札", on, on ? "已开启" : "已关闭"),
+    kv("生活允许日记协作", known && !!useC, known ? (useC ? "已开启" : "已关闭") : "读不到（生活没起来？）"),
+    kv(
+      "宿主人格核实",
+      match,
+      match
+        ? esc(life.persona || "")
+        : `生活填的是「${esc(life.solo_persona || "空")}」，从绫是「${esc(life.persona || "?")}」`
+    ),
+    kv("已授权手札", grantKnown && (grants || 0) > 0, grantKnown ? `${grants || 0} 条可读` : "授权总数未知"),
+  ].join("");
+
+  return `<h2 class="sec">生活 · 手札协作 <span class="cb-count">${
+    path ? "条件匹配，引用需复核" : "条件未齐"
+  }</span></h2>
+    <div class="cb-lv2 cb-bl">
+      <div class="cb-bl-row${path ? "" : " is-warn"}">
+        <div>
+          <div class="cb-bl-title">生活插件<span>${
+            installed ? "v" + esc(life.version || "?") : "没装，或者还没起来"
+          }</span></div>
+          ${steps}
+        </div>
+        <div class="cb-bl-side">
+          <button class="cb-banner-btn" data-cb-life-toggle>${
+            on ? "关掉" : "开启"
+          }</button>
+          <div class="cb-bl-facts">只动从绫自己这一侧</div>
+        </div>
+      </div>
+    </div>
+    <div class="cb-tip">授权是逐条的：在生活面板「手札」里给你自己写的条目点一下「授权从绫日记」，引用时才会逐条复核。撤回之后从绫日记里那条会显示「等待来源复核」，不会自动补写一篇。</div>`;
+}
+
+/* ---------------- 协作 · 生活插件（独立子页，开发中） ----------------
+   手札协作这一整块原来挤在「分工总览」融合版的顶上，跟鱼的心那套排版混在一起。
+   现在协作板块下单独开一栏，全部挪到这里——这块还在开发中，接口与判据都会再动，
+   所以页头挂着标记，也提醒读的人：这几道闸跟鱼那边的读法不一样。 */
+function collabLifeDevNote() {
+  return `<section class="cb-dev-hero">
+    <span class="cb-dev-tag"><i></i>正在开发中</span>
+    <h1>生活插件</h1>
+    <p>从绫和「我的生活」之间的手札协作：日记可以读你在生活里逐条授权的手札，
+      读进来的那一条只落在日记里，不进记忆，也不跨会话；撤权之后当天的日记会转成
+      「等待来源复核」，不会自动补写一篇新的。</p>
+    <p>这一栏还在开发中——接口和行为后面还会改。先把三道闸摊开给你看：
+      从绫这一侧开关、生活那一侧开关、两边宿主人格同名，少一道就什么都传不过去。</p>
+  </section>`;
+}
+
+async function renderCollabLife() {
+  if (typeof njShell === "function") {
+    try {
+      njShell();
+      njTitle("14");
+    } catch (err) {}
+  }
+  const data = await get("collab/state").catch(() => null);
+  const life = data
+    ? data.life === undefined
+      ? { backend_stale: true }
+      : data.life
+    : null;
+  view.innerHTML = `${collabStyle()}
+    <div class="cb-page">
+      ${collabLifeDevNote()}
+      ${data ? collabLifeBlock(life) : `<div class="empty">协作状态没取到，稍后重试</div>`}
+    </div>
+  `;
+  if (data) bindCollabLifeToggle(data);
+}
+
+/* 生活这一侧只有一个开关归从绫动（自己的 collab.life_diary）；
+   生活那边的 use_congling 归它自己的面板管，这里不伸手。 */
+function bindCollabLifeToggle(data) {
+  const lifeBtn = view.querySelector("[data-cb-life-toggle]");
+  if (!lifeBtn) return;
+  lifeBtn.onclick = async () => {
+    const cur = !!((data.life || {}).life_diary);
+    if (!cur) {
+      const yes = await askConfirm(
+        "让从绫的日记可以读生活里你逐条授权的手札？只读授权过的那几条，撤回就断，混合过的日记也不会进记忆。",
+        { ok: "开吧", cancel: "算了" }
+      );
+      if (!yes) return;
+    }
+    lifeBtn.disabled = true;
+    try {
+      await post("collab/life/toggle", { enabled: !cur });
+      askToast(cur ? "已关掉生活协作" : "生活协作已开启", "ok");
+      await renderCollabLife();
+    } catch (err) {
+      askToast(err.message || "没改成", "err");
+      lifeBtn.disabled = false;
+    }
+  };
+}
+
 /* ---------------- 统一外壳 + 事件 ---------------- */
 async function renderCollab() {
   if (typeof njShell === "function") {
@@ -2210,6 +2348,9 @@ function bindCollabEvents(data, mode) {
   if (goPro) goPro.onclick = () => setView("behavior", "proactive");
   const goTools = document.getElementById("cb-go-tools");
   if (goTools) goTools.onclick = () => setView("tools");
+
+  /* 生活 · 手札协作：开关绑到公共函数，总览与「生活插件」子页共用一份逻辑 */
+  bindCollabLifeToggle(data);
 
   const items = data.items || [];
   const presets = data.presets || [];
@@ -2988,11 +3129,101 @@ async function renderNight() {
   });
 }
 
+/* ------------------------------------------------------------------ 生活记忆
+   2026-12-14：生活插件的手札（「生活记忆」）全量同步进本插件，检索也在这边做。
+   没检测到生活插件时，整页只显示「功能开发中」。 */
+let lifeMemQuery = "";
+const LIFE_LEVELS = { day: "一天", event: "一件事", note: "随记" };
+
+function lifeTime(ms) {
+  const n = Number(ms || 0);
+  if (!n) return "";
+  const d = new Date(n);
+  const pad = (x) => String(x).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/* 记忆条：跟本插件记忆列表的 memCard() 同一款（mem-card）：头一行 tag + 来源 + 时间 + 重要度条 */
+/* 每条生活记忆的左边色条随机取一个色（按 ref 散列，刷新不变、不闪） */
+const LIFE_NOTE_COLORS = ["#9bc4b1", "#d2a968", "#ab9cc8", "#d08b93", "#e3c48e", "#8fb5cf", "#c9a0c0", "#9fc79a", "#d9a07a", "#93b8b8"];
+function lifeNoteColor(row) {
+  const key = String(row.ref || row.id || "");
+  let h = 0;
+  for (let i = 0; i < key.length; i += 1) h = (h * 31 + key.charCodeAt(i)) % 9973;
+  return LIFE_NOTE_COLORS[h % LIFE_NOTE_COLORS.length];
+}
+
+function lifeMemCard(row) {
+  const color = lifeNoteColor(row);
+  const where = row.topic_name ? `主题·${esc(row.topic_name)}` : "生活插件";
+  const imp = row.importance == null ? "" : memImpBar(Number(row.importance) / 5);
+  return `<article class="mem-card" style="border-left:2px solid ${color}">
+    <div class="mem-card-head">
+      <span class="mem-kind" style="color:${color};border-color:${color}44">生活</span>
+      <span class="mem-kind">${esc(LIFE_LEVELS[row.level] || "随记")}</span>
+      <span class="mem-where">${where}${row.tool ? " · 工具 " + esc(String(row.tool).replaceAll(",", " / ")) : ""}</span>
+      <span class="mem-time mono">${esc(lifeTime(row.written_at))}</span>
+      ${imp}
+    </div>
+    <p class="mem-text">${esc(row.text || "")}</p>
+    ${row.unfinished ? `<p class="hint">还惦记着 · ${esc(row.unfinished)}</p>` : ""}
+  </article>`;
+}
+
+async function renderLifeMemory() {
+  if (isNightUI() && typeof njLifeMemory === "function") return njLifeMemory();
+  return renderLifeMemoryCards();
+}
+
+async function renderLifeMemoryCards() {
+  const st = await get("life-memory/state").catch(() => null);
+  if (!st || !st.installed) { view.innerHTML = '<div class="empty">功能开发中</div>'; return; }
+  const data = await get("life-memory/list", { q: lifeMemQuery, limit: 60 }).catch(() => ({}));
+  const items = data.items || [];
+  const note = st.use_congling === false ? "生活插件没开 use_congling，同步不到东西"
+    : st.error ? "上次同步出错：" + st.error
+      : `已同步 ${st.active || 0} 条 · 已撤权 ${st.withdrawn || 0} 条` + (st.last_sync ? " · 上次同步 " + lifeTime(st.last_sync * 1000) : "");
+  view.innerHTML = `
+    <div class="mem-stats">
+      <div class="mem-stat"><div class="num">${esc(st.active || 0)}</div><div class="lbl">已同步</div></div>
+      <div class="mem-stat"><div class="num">${esc(st.withdrawn || 0)}</div><div class="lbl">已撤权</div></div>
+      <div class="mem-stat"><div class="num">${st.inject ? "开" : "关"}</div><div class="lbl">参与对话召回</div></div>
+      <div class="mem-stat"><div class="num">${esc(st.version || "—")}</div><div class="lbl">生活插件版本</div></div>
+    </div>
+    <div class="mem-toolbar">
+      <input class="grow" type="search" id="life-key" placeholder="找一条记下的…" value="${esc(lifeMemQuery)}" />
+      <button class="ghost" id="life-go">筛选</button>
+      <button class="ghost" id="life-sync">立即同步</button>
+      <button class="ghost" id="life-inject">${st.inject ? "参与对话召回 · 开" : "参与对话召回 · 关"}</button>
+    </div>
+    <p class="hint">${esc(note)}。${esc(lifeOverview(st))}</p>
+    <div class="mem-list mem-scroll">
+      ${items.length ? items.map(lifeMemCard).join("") : '<div class="empty">还没有同步到生活记忆</div>'}
+    </div>`;
+  const go = () => { lifeMemQuery = (document.getElementById("life-key") || {}).value || ""; renderLifeMemory(); };
+  const goBtn = document.getElementById("life-go"); if (goBtn) goBtn.onclick = go;
+  const key = document.getElementById("life-key");
+  if (key) key.onkeydown = (ev) => { if (ev.key === "Enter") { ev.preventDefault(); go(); } };
+  const syncBtn = document.getElementById("life-sync");
+  if (syncBtn) syncBtn.onclick = async () => {
+    syncBtn.disabled = true;
+    try { const out=await post("life-memory/sync", {}); if(out?.result?.error)throw Error(out.result.error);renderLifeMemory(); }
+    catch (err) { syncBtn.disabled = false; alert(err.message || "同步没成"); }
+  };
+  const inj = document.getElementById("life-inject");
+  if (inj) inj.onclick = async () => {
+    inj.disabled = true;
+    try { await post("life-memory/inject", { enabled: !st.inject }); renderLifeMemory(); }
+    catch (err) { inj.disabled = false; alert(err.message || "没改成"); }
+  };
+}
+
 /* ------------------------------------------------------------------ 路由 */
 const VIEWS = {
   overview: { title: "概览", render: renderOverview },
   changelog: { title: "更新", render: () => renderChangelog() },
   persona: { title: "人格", render: renderPersona },
+  hub: { title: "会话统合", render: renderHub },
   behavior: { title: "行为", render: renderBehavior },
   memory: { title: "记忆", render: renderMemory },
   people: { title: "人物", render: renderPeople },
@@ -3034,6 +3265,8 @@ const SUBTABS = {
     { key: "levels", title: "等级与遗忘", render: renderMemoryLevels },
     { key: "affinity", title: "好感度", render: renderAffinityPage },
     { key: "merge", title: "主体合并", render: renderSubjectMerge },
+    /* 2026-12-14：生活插件的手札同步进来，检索归这边 */
+    { key: "life", title: "生活记忆", render: renderLifeMemory },
   ],
   behavior: [
     { key: "express", title: "表达", render: () => renderBehavior() },
@@ -3049,6 +3282,8 @@ const SUBTABS = {
   ],
   collab: [
     { key: "board", title: "分工总览", render: () => renderCollab() },
+    /* 生活插件：手札协作单独一栏，正在开发中 */
+    { key: "life", title: "生活插件", badge: "正在开发中", tone: "dev", render: renderCollabLife },
     { key: "peers", title: "外部插件", render: renderCollabPeers },
     { key: "admin", title: "群管", render: renderAdmin },
   ],
@@ -3076,7 +3311,7 @@ function paintSubtabs() {
           sub.title
         )}${
           sub.badge
-            ? `<i class="subtab-badge ${esc(sub.tone || "")}">${esc(sub.badge)}</i>`
+            ? `<i class="subtab-badge ${esc(sub.tone || "")}" style="margin-left:6px;padding:1px 6px;border-radius:999px;font-style:normal;font-size:10.5px;line-height:1.6;border:1px solid currentColor;opacity:.66;white-space:nowrap">${esc(sub.badge)}</i>`
             : ""
         }</button>`
     )
@@ -4033,9 +4268,40 @@ function changelogHtml(key) {
       "夜间分区已经涨到五十多项，其中有一部分是历史遗留的开关，计划合并掉一批。"),
   ]);
 
+  /* ---------------- 1.4.8 · 2026-12-15 · 新增 ---------------- */
+  const v148news = ul([
+    item("会话统合：一脑多窗",
+      "同一个主会话里选中的群聊和私聊共享一条上下文时间线，换个窗口也记得刚才说过的话。默认回复回到来源窗口，不会乱发。可建多组互不相通的主会话，一组一个队列。入口：会话 → 会话统合（手机端在 更多 → 会话统合）。"),
+    item("消息防抖",
+      "连着来的几条消息先攒一个窗口再一起交给模型。默认关，在 行为 → 表达 → 什么情况下回 → 消息防抖 里开；攒满条数会提前放行，开了以后「延时回复」不再重复等。"),
+    item("主子会话的用量与清理",
+      "/token、/会话用量 在统合窗口里多显示子会话与主会话两组用量；/reset 子 只清本窗原生上下文，/reset 主 清本组共享上下文（仅管理员）。"),
+    item("自由跨群发言",
+      "统合私聊里可以请她去本组的群里说一句。默认只有管理员明确要求才会代发；打开开关后由她自己判断。一次只发一个群、1~400 字。"),
+  ]);
+  /* ---------------- 1.4.8 · 2026-12-15 · 修复 ---------------- */
+  const v148fix = ul([
+    item("收线词被别人的话触发",
+      "引用的原文、合并转发的记录、图片描述、语音转写里出现「晚安」，也会被当成对方在道别。现在只认本人当场打出来的字，并且限制道别句的长度。"),
+    item("白天说晚安也会睡",
+      "新增开关 night.close_sleep_only_in_window（默认开）：不在夜间或午间疲劳期的时候，一句「晚安」只安静一小会儿，不会一睡到明早。"),
+    item("记忆保护",
+      "memory.protect_all 一开，全库停止衰减，归档的也会被捞回。面板记忆页和夜航页都有开关。"),
+    item("行为页与好感度页",
+      "「行为 → 表达」改成左边板块、右边控件的一体面板；好感度页改成单列布局，六档设置折起来。"),
+  ]);
+
   // 按块返回：侧边栏「更新日志」下面挂三个二级页
   if (key === "fixes") {
     return `
+      ${ver(
+        "1.4.6 → 1.4.8 · 重磅",
+        "会话统合 · 一脑多窗",
+        "2026-12-15",
+        "一个洛水，几个窗口。群聊和私聊加入同一个主会话就共享上下文；还能建多组互不相通的主会话。这一版也补上了消息防抖、分开的用量与清理指令，手机端跟上。",
+        v148fix,
+        true
+      )}
       ${ver(
         "1.4.1 → 1.4.5 · 重磅",
         "从绫 × 鱼的心，兼容完成",
@@ -4144,6 +4410,14 @@ function changelogHtml(key) {
   }
   if (key === "news") {
     return `
+      ${ver(
+        "1.4.6 → 1.4.8 · 重磅",
+        "会话统合 · 一脑多窗",
+        "2026-12-15",
+        "一个洛水，几个窗口。群聊和私聊加入同一个主会话就共享上下文；还能建多组互不相通的主会话。这一版也补上了消息防抖、分开的用量与清理指令，手机端跟上。",
+        v148news,
+        true
+      )}
       ${ver(
         "1.4.1 → 1.4.5 · 重磅",
         "从绫 × 鱼的心，兼容完成",
@@ -4586,26 +4860,277 @@ function modeCard(id, title, desc, current) {
   </button>`;
 }
 
-/* ------------------------------------------------------------------ 行为 */
+/* ------------------------------------------------------------------ 行为
+   三级目录：板块（什么情况下回 / 输出风格 / 看得懂什么）→ 小节 → 条目。
+   之前是一整页卡片从上滑到底（humanize 一个人就 29 项），要调某项得滚半天；
+   现在一级点板块、二级点小节、三级直接就是带控件的条目，改完走页面底部那个保存。 */
+let bhState = { section: "", sub: "" };
+
+const BH_TREE = [
+  {
+    key: "humanize",
+    title: "什么情况下回",
+    desc: "阈值越高越少接话；分句条数决定它一次发几条",
+    subs: [
+      { title: "接话与分句", keys: ["reply_threshold", "reply_window_seconds", "max_bubbles_private", "max_bubbles_group"] },
+      { title: "节奏与延迟", keys: ["think_delay_base", "bubble_delay_factor"] },
+      { title: "延时回复", prefix: "reply_delay." },
+      { title: "消息防抖", prefix: "debounce." },
+      { title: "引用", prefix: "quote_" },
+      { title: "口头习惯", keys: ["typo_probability", "sticker_enabled", "voice_enabled", "voice_id", "enable_persona_inject"] },
+    ],
+  },
+  {
+    key: "guard",
+    title: "输出风格",
+    desc: "发送前的硬性清理：emoji、句末句号、换行、单条字数",
+    subs: [
+      { title: "文字清理", keys: ["strip_emoji", "strip_trailing_period", "flatten_newline"] },
+      { title: "长度与重复", keys: ["max_chars_per_bubble", "forbid_phrases", "self_repeat_guard"] },
+    ],
+  },
+  {
+    key: "perception",
+    title: "看得懂什么",
+    desc: "合并转发、图片、语音、卡片要不要解析",
+    subs: [
+      { title: "转发解析", keys: ["expand_forward", "forward_max_nodes", "forward_max_depth", "forward_summary_threshold"] },
+      { title: "引用与卡片", keys: ["quote_depth", "card_parse"] },
+      { title: "图片与语音", keys: ["image_describe", "voice_transcribe"] },
+      { title: "上下文", keys: ["recent_context_count", "recent_context_chars"] },
+    ],
+  },
+];
+
+/* 小节怎么分：prefix 按 key 前缀吃（reply_delay.*），keys 是点名的 key，
+   都没命中的自动归到「其它」——以后加新配置项也不会掉出去。 */
+function bhBuckets(section, group) {
+  const items = (group && group.items) || [];
+  const used = new Set();
+  const buckets = [];
+  (section.subs || []).forEach((sub) => {
+    const list = items.filter((item) => {
+      const key = String(item.key || "");
+      if (used.has(key)) return false;
+      return sub.prefix ? key.indexOf(sub.prefix) === 0 : (sub.keys || []).indexOf(key) >= 0;
+    });
+    if (!list.length) return;
+    list.forEach((item) => used.add(String(item.key || "")));
+    buckets.push({ title: sub.title, items: list });
+  });
+  const rest = items.filter((item) => !used.has(String(item.key || "")));
+  if (rest.length) buckets.push({ title: "其它", items: rest });
+  return buckets;
+}
+
+function bhSections(settings) {
+  return BH_TREE.map((item) => {
+    const group = pickGroup(settings, item.key);
+    if (!group || !(group.items || []).length) return null;
+    return { ...item, group, buckets: bhBuckets(item, group) };
+  }).filter(Boolean);
+}
+
+/* 整个「行为 / 表达」页就是这一块面板：顶上一条面包屑，左边一棵
+   板块 → 小节的树（一级 + 二级），右边是这一小节的条目（三级，带控件）。
+   不再分成三列三块，也不跳页——点哪儿都在这一个框里换内容。 */
+function bhTreeHtml(settings) {
+  const sections = bhSections(settings);
+  if (!sections.length) return `<div class="empty">没有读到配置</div>`;
+  const section = sections.find((s) => s.key === bhState.section) || sections[0];
+  const bucket =
+    section.buckets.find((b) => b.title === bhState.sub) ||
+    section.buckets[0] || { title: "", items: [] };
+  bhState = { section: section.key, sub: bucket.title };
+
+  const rows = (bucket.items || [])
+    .map((item) => {
+      const label = String(item.label || item.key || "");
+      const cut = label.indexOf(" · ");
+      /* 嵌套对象摊出来的 label 带「消息防抖（多条合并） · 」前缀，小节已经点了名，这里去掉 */
+      return rowHtml({ ...item, label: cut > 0 ? label.slice(cut + 3) : label }, false);
+    })
+    .join("");
+
+  return `<div class="bh-tree" id="bh-tree">
+    <style>
+      .bh-tree{border:1px solid var(--line);border-radius:14px;background:var(--bg-soft);overflow:hidden}
+      .bh-top{display:flex;justify-content:space-between;align-items:center;gap:12px;
+        padding:11px 16px;border-bottom:1px solid var(--line);
+        font-size:12.5px;color:var(--ink-faint)}
+      .bh-top .bh-crumb{display:flex;align-items:center;gap:6px;min-width:0;white-space:nowrap;
+        overflow:hidden;text-overflow:ellipsis}
+      .bh-top .bh-crumb i{font-style:normal;opacity:.5}
+      .bh-top .bh-crumb b{font-weight:600;color:var(--ink-soft)}
+      .bh-top .bh-count{flex:0 0 auto;font-variant-numeric:tabular-nums}
+      .bh-body{display:grid;grid-template-columns:224px minmax(0,1fr);align-items:stretch}
+      .bh-nav{display:flex;flex-direction:column;border-right:1px solid var(--line);
+        padding:6px 0;max-height:min(70vh,700px);overflow:auto}
+      .bh-sec,.bh-sub{display:flex;justify-content:space-between;align-items:center;gap:8px;
+        width:100%;text-align:left;border:0;background:transparent;font:inherit;cursor:pointer}
+      .bh-sec{padding:9px 14px;font-size:13px;color:var(--ink-soft);font-weight:600}
+      .bh-sec:hover{color:var(--ink)}
+      .bh-sec.is-open{color:var(--ink)}
+      .bh-sec .n{font-size:11px;font-weight:400;color:var(--ink-faint)}
+      .bh-sub{padding:7px 14px 7px 28px;font-size:12.5px;color:var(--ink-soft)}
+      .bh-sub:hover{background:var(--accent-soft);color:var(--ink)}
+      .bh-sub.is-active{background:var(--accent-soft);color:var(--ink);box-shadow:inset 3px 0 0 var(--accent)}
+      .bh-sec .n,.bh-sub .n{font-variant-numeric:tabular-nums;flex:0 0 auto}
+      .bh-sub .n{font-size:11px;color:var(--ink-faint)}
+      .bh-items{max-height:min(70vh,700px);overflow:auto;padding:2px 16px}
+      .bh-nav::-webkit-scrollbar,.bh-items::-webkit-scrollbar{width:6px}
+      .bh-nav::-webkit-scrollbar-thumb,.bh-items::-webkit-scrollbar-thumb{
+        background:rgba(236,226,205,.16);border-radius:3px}
+      @media (max-width:900px){
+        .bh-body{grid-template-columns:1fr}
+        .bh-nav{border-right:0;border-bottom:1px solid var(--line);max-height:38vh}
+      }
+    </style>
+    <div class="bh-top">
+      <span class="bh-crumb">
+        <b>行为</b><i>›</i><b>${esc(section.title)}</b>
+        ${bucket.title ? `<i>›</i><b>${esc(bucket.title)}</b>` : ""}
+      </span>
+      <span class="bh-count">${(bucket.items || []).length} 项</span>
+    </div>
+    <div class="bh-body">
+      <div class="bh-nav">
+        ${sections
+          .map(
+            (s) => `<button class="bh-sec ${s.key === section.key ? "is-open" : ""}" data-bh-sec="${esc(s.key)}">
+                <span>${esc(s.title)}</span><span class="n">${(s.group.items || []).length}</span>
+              </button>
+              ${(s.buckets || [])
+                .map(
+                  (b) => `<button class="bh-sub ${s.key === section.key && b.title === bucket.title ? "is-active" : ""}"
+                    data-bh-sec="${esc(s.key)}" data-bh-sub="${esc(b.title)}">
+                    <span>${esc(b.title)}</span><span class="n">${b.items.length}</span>
+                  </button>`
+                )
+                .join("")}`
+          )
+          .join("")}
+      </div>
+      <div class="bh-items">${rows || `<div class="empty" style="padding:14px">这里没有配置项</div>`}</div>
+    </div>
+  </div>`;
+}
+
+function bhBind(settings) {
+  const root = document.getElementById("bh-tree");
+  if (!root) return;
+  const repaint = (next) => {
+    bhState = next;
+    const el = document.getElementById("bh-tree");
+    if (!el) return;
+    el.outerHTML = bhTreeHtml(settings);
+    bhBind(settings);
+    if (typeof bindConfigCards === "function") bindConfigCards(view);
+  };
+  root.querySelectorAll("[data-bh-sec]").forEach((btn) => {
+    btn.onclick = () => {
+      const sub = btn.dataset.bhSub;
+      repaint({ section: btn.dataset.bhSec, sub: sub || "" });
+    };
+  });
+}
+
+async function renderHub() {
+  const root=document.createElement('section');root.className='cl-hub';view.replaceChildren(root);
+  root.innerHTML=`<style>
+#view>.cl-hub{--pine:var(--nj-accent,currentColor);--mist:var(--nj-accent-soft,transparent);--edge:var(--nj-line-2,#8885);box-sizing:border-box;width:100%;max-width:100%;min-width:0;align-self:stretch;flex:0 0 auto;margin:0;padding:clamp(12px,2vw,24px);line-height:1.6;font-family:inherit;font-size:var(--nj-fs-body,1rem);color:var(--nj-ink,inherit);background:var(--nj-surface,transparent);border:1px solid var(--edge);border-radius:16px;container:clhub / inline-size}
+.cl-hub *{box-sizing:border-box;min-width:0}.cl-hub .ch-bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;justify-content:space-between}.cl-hub h2{margin:0;font:600 var(--nj-fs-card,21px)/1.5 var(--nj-serif,serif)}.cl-hub button,.cl-hub input:not([type=checkbox]){background:transparent;color:inherit;font:inherit;border:1px solid var(--edge);padding:9px 13px;border-radius:8px}.cl-hub button,.cl-hub label{cursor:pointer}.cl-hub button:disabled{opacity:.52;cursor:default}.cl-hub button:not(:disabled):hover{background:var(--mist);color:var(--pine)}.cl-hub :focus-visible{outline:3px solid var(--pine);outline-offset:2px}.cl-hub .ch-desk{display:grid;grid-template-columns: minmax(185px,24%) 1fr;gap:26px;margin-top:20px;border-top:1px solid var(--edge);padding-top:22px}.cl-hub .ch-rail{border-right:1px solid var(--edge);padding-right:16px}.cl-hub .ch-rail button{display:block;width:100%;border:0;text-align:left;margin-bottom:6px;overflow-wrap:anywhere;padding:14px}.cl-hub .ch-rail [aria-pressed=true]{color:var(--pine);background:var(--mist);box-shadow:inset 4px 0 var(--pine)}.cl-hub small{display:block;font-size:var(--nj-fs-meta,13px);opacity:.82;overflow-wrap:anywhere}.cl-hub label{display:flex;align-items:center;gap:9px}.cl-hub input[type=checkbox]{accent-color:var(--pine);width:18px;height:18px;flex:none;margin:0}.cl-hub #hName{font-weight:600;font-size:18px;flex:1;min-width:135px}.cl-hub .ch-hint{border-left:3px solid var(--nj-gold,currentColor);padding-left:12px;margin:17px 0;font-size:14px}.cl-hub #hSearch{width:100%;margin:12px 0}.cl-hub .ch-windows{max-height:38vh;overflow:auto;overscroll-behavior:contain;margin:10px 0 18px;border-block:1px solid var(--edge)}.cl-hub .ch-windows label{padding:10px 6px;overflow-wrap:anywhere}.cl-hub .ch-windows label+label{border-top:1px solid var(--edge)}.cl-hub .ch-windows label:has(:checked){background:var(--mist)}.cl-hub .ch-windows span{flex:1}.cl-hub .ch-windows b{font-weight:500;font-size:var(--nj-fs-meta,13px)}.cl-hub .ch-windows label:has(:disabled){opacity:.7;cursor:default}.cl-hub #hSave{background:var(--nj-ink,#24372e);border-color:transparent;color:var(--nj-app,white);padding-inline:24px}.cl-hub #hStatus{flex:1;overflow-wrap:anywhere;font-size:14px}.cl-hub #hDrop{border:none;text-decoration:underline;font-size:var(--nj-fs-meta,13px)}.cl-hub .ch-end{margin-top:22px}.cl-hub .ch-routing{margin:6px 0 0 27px}
+@container clhub (max-width:650px){.cl-hub .ch-desk{display:block}.cl-hub .ch-rail{display:flex;overflow:auto;border:0;padding:0 0 12px}.cl-hub .ch-rail button{flex:0 0 155px}.cl-hub .ch-windows{max-height:48vh}.cl-hub .ch-bar{gap:8px}}
+.cl-hub .ch-rail{max-height:65vh;overflow:auto}.cl-hub .ch-bar label{white-space:nowrap}.cl-hub .ch-windows input[type=checkbox],.cl-hub .ch-bar input[type=checkbox]{flex:0 0 18px}.cl-hub .ch-windows b{flex:none}.cl-hub #hSave:hover{filter:brightness(1.14)}.cl-hub .ch-actions{display:flex;gap:8px;flex-wrap:wrap}
+.cl-hub dialog.ch-help{width:min(560px,calc(100vw - 32px));max-height:82vh;overflow:auto;padding:0;border:1px solid var(--edge);border-radius:16px;background:var(--nj-surface,#fff);color:var(--nj-ink,#222);font:inherit;line-height:1.6}
+.cl-hub dialog.ch-help::backdrop{background:rgba(10,18,15,.45)}
+.cl-hub .ch-help-hd{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 20px;border-bottom:1px solid var(--edge)}
+.cl-hub .ch-help-hd h3{margin:0;font:600 var(--nj-fs-module,17px)/1.4 var(--nj-serif,serif)}
+.cl-hub .ch-help ol{margin:0;padding:16px 22px 22px 42px;display:grid;gap:11px}
+.cl-hub .ch-help li>strong{display:block;font-weight:600;font-size:var(--nj-fs-sub,14px)}
+.cl-hub .ch-help li>span{display:block;font-size:var(--nj-fs-meta,13px);opacity:.84}
+@media(prefers-reduced-motion:reduce){#view>.cl-hub{animation:none}}.cl-hub .ch-editor{width:100%}@media(prefers-reduced-motion:reduce){#view>.cl-hub{animation:none}}
+</style><div class="ch-bar"><h2>主会话</h2><div class="ch-actions"><button id="hHelp" type="button">使用说明</button><button id="hNew" disabled>＋ 新建主会话</button></div></div>
+<div class="ch-desk"><div class="ch-rail" aria-label="主会话列表"></div><div class="ch-editor">
+<div class="ch-bar"><input id="hName" maxlength="32" placeholder="主会话名称" aria-label="主会话名称"><label><input id="hubOn" type="checkbox">启用统合</label></div>
+<div class="ch-hint">同一主会话内共享消息和回复，包括私聊正文。请只选择已获同意的窗口。新加入的窗口不补录旧消息。</div>
+<div class="ch-bar"><strong id="hCount">子会话</strong><label><input type="checkbox" id="hOnly">只看已选</label></div>
+<input id="hSearch" type="search" placeholder="查找窗口名称、好友 ID 或群号" aria-label="查找窗口"><label><input type="checkbox" id="hubAll">全选可用搜索结果</label><div class="ch-windows"></div>
+<label><input id="hubFree" type="checkbox">自由跨群发言</label><small class="ch-routing">开启后，本组任一 QQ 私聊都可能触发向本组的群发言。关闭时仅管理员可明确要求代发。</small>
+<div class="ch-bar ch-end"><span role="status" id="hStatus">正在读取会话…</span><button id="hDrop" hidden>移除主会话</button><button id="hSave" disabled>保存设置</button></div></div></div>
+<dialog class="ch-help" id="hHelpDlg" aria-labelledby="hHelpTitle">
+<div class="ch-help-hd"><h3 id="hHelpTitle">使用说明</h3><button id="hHelpClose">关闭</button></div>
+<ol>
+<li><strong>新建主会话</strong><span>点右上角「＋ 新建主会话」，填好名称，在右侧勾选要加入的群聊或私聊，勾上「启用统合」，再点「创建主会话」。</span></li>
+<li><strong>切换和改名</strong><span>左侧点一下就能切换主会话。改名后点「保存设置」。</span></li>
+<li><strong>加入或移出窗口</strong><span>勾选窗口就是加入，取消勾选就是移出，改完都要点「保存设置」。新加入的窗口从加入之后开始记录，不补以前的旧消息。</span></li>
+<li><strong>启用和暂停</strong><span>勾上「启用统合」并保存就开始共享经历；取消勾选只是暂停，成员不会丢，重新勾上再保存即可恢复。</span></li>
+<li><strong>自由跨群发言</strong><span>勾上后，本组的私聊里洛水可以自己判断要不要去本组的群里说一句；不勾时只有管理员明确要求才会代发。这个开关每组单独生效。</span></li>
+<li><strong>多个主会话</strong><span>每个主会话各自独立，互相看不到聊天经历、用量和清理结果。同一个窗口只能属于一个主会话，被别的组占用的窗口会显示归属，要先从原组移出才能选。</span></li>
+<li><strong>查看用量</strong><span>在任意已统合的子会话里发送「/token」或「/会话用量」，会同时显示当前子会话和所属主会话的上下文与 Token 用量。</span></li>
+<li><strong>清理上下文</strong><span>「/reset 子」只清当前窗口的原生上下文，主会话共享经历还在；「/reset 主」清掉所属主会话的共享上下文，仅管理员可用。两者都不会删除长期记忆和累计用量。</span></li>
+</ol></dialog>`;
+  const q=s=>root.querySelector(s),rail=q('.ch-rail'),list=q('.ch-windows'),name=q('#hName'),on=q('#hubOn'),free=q('#hubFree'),search=q('#hSearch'),only=q('#hOnly'),all=q('#hubAll'),save=q('#hSave'),status=q('#hStatus'),add=q('#hNew'),drop=q('#hDrop'),helpDlg=q('#hHelpDlg');
+  let data,current,selected,owners,filtered,dirty=false;
+  function sync(){
+    const n=filtered.filter(id=>selected.has(id)).length;
+    all.checked=!!n&&n===filtered.length;all.indeterminate=!!n&&n<filtered.length;all.disabled=!filtered.length;
+    q('#hCount').textContent=`子会话　${selected.size} / 128`;
+    const warning=!name.value.trim()?'请输入主会话名称':selected.size>128?'最多选择 128 个窗口':on.checked&&!selected.size?'启用前请至少选择一个窗口':'';
+    save.disabled=!!warning||!dirty;drop.disabled=dirty;
+    status.textContent=warning||(dirty?'修改尚未保存':current.enabled?`已启用，${current.busy?'处理中':'空闲'}，等待 ${current.waiting}`:'已暂停，保留窗口归属');
+  }
+  function draw(){
+    filtered=[];list.replaceChildren();const term=search.value.toLowerCase().trim();
+    for(const [id,title] of data.options){
+      if((only.checked&&!selected.has(id))||!(id+' '+title).toLowerCase().includes(term))continue;
+      const row=document.createElement('label'),box=document.createElement('input'),body=document.createElement('span'),meta=document.createElement('small'),kind=document.createElement('b');
+      const owner=owners.get(id),group=id.includes(':GroupMessage:');
+      box.type='checkbox';box.checked=selected.has(id);box.disabled=!!owner;
+      if(!owner)filtered.push(id);
+      body.textContent=title||id.split(':').pop();meta.textContent=owner?'已归属：'+owner:id;body.append(meta);kind.textContent=group?'群聊':'私聊';
+      box.onchange=()=>{dirty=true;box.checked?selected.add(id):selected.delete(id);only.checked?draw():sync()};row.append(box,body,kind);list.append(row);
+    }
+    if(!list.children.length)list.textContent=only.checked?'没有符合条件的已选窗口':'没有匹配窗口，请修改搜索词或先在 AstrBot 建立会话。';sync();
+  }
+  function choose(h){
+    if(dirty&&!confirm('放弃当前未保存的修改？'))return;
+    current=h;dirty=!h.id;selected=new Set(h.members);owners=new Map();rail.replaceChildren();
+    for(const x of data.hubs){
+      if(x!==h)for(const id of x.members)owners.set(id,x.name);
+      const b=document.createElement('button'),sub=document.createElement('small');b.textContent=x.name;sub.textContent=`${x.enabled?'已启用':'暂停'}　${x.members.length} 个窗口`;b.append(sub);b.setAttribute('aria-pressed',String(x===h));b.onclick=()=>choose(x);rail.append(b);
+    }
+    name.value=h.name;on.checked=h.enabled;free.checked=h.free_group;search.value='';only.checked=false;
+    drop.hidden=!h.id||h.id==='default'||h.enabled||h.members.length>0;save.textContent=h.id?'保存设置':'创建主会话';draw();if(!h.id)name.focus();
+  }
+  async function load(id,title){
+    const result=await timedGet('page/hub/state',{});if(!result.hubs?.length)throw Error('请重载从绫后刷新页面');data=result;dirty=false;add.disabled=false;choose(data.hubs.find(x=>id?x.id===id:x.name===title)||data.hubs[0]);
+  }
+  async function submit(action){
+    if(action==='remove'&&!confirm('从列表移除此空主会话？历史数据不会被清除。'))return;
+    root.inert=true;status.textContent='正在保存…';let committed=false;
+    try{const title=name.value.trim();await post('page/hub/save',{action,id:current.id,revision:current.revision,name:title,enabled:on.checked,free_group:free.checked,members:[...selected]});committed=true;await load(action==='remove'?'default':current.id,title);status.textContent=action==='remove'?'已移除':'已保存';}
+    catch(e){status.textContent=committed?'已保存，刷新页面查看最新结果':e.message||'保存失败，请刷新重试';if(committed)save.disabled=true}
+    finally{root.inert=false}
+  }
+  q('#hHelp').onclick=()=>helpDlg.showModal();q('#hHelpClose').onclick=()=>helpDlg.close();helpDlg.onclick=e=>{if(e.target===helpDlg)helpDlg.close()};
+  add.onclick=()=>choose({id:'',name:'',members:[],enabled:false,free_group:false,revision:0});
+  save.onclick=()=>submit(current.id?'save':'create');drop.onclick=()=>submit('remove');
+  search.oninput=only.onchange=draw;name.oninput=on.onchange=free.onchange=()=>{dirty=true;sync()};
+  all.onchange=()=>{dirty=true;for(const id of filtered)all.checked?selected.add(id):selected.delete(id);draw()};
+  root.inert=true;try{await load();root.inert=false}catch(e){status.textContent='读取失败：'+e.message}
+}
+
+
 async function renderBehavior() {
   if (isNightUI() && typeof njBehavior === "function") return njBehavior();
   const settings = await loadSettings();
   view.innerHTML = `
-    <div class="settings-intro">这里决定「它怎么说话」和「它看得懂什么」。改完点各卡片自己的保存。</div>
-    ${configCard(pickGroup(settings, "humanize"), {
-      title: "什么情况下回",
-      desc: "阈值越高越少接话；分句条数决定它一次发几条",
-    })}
-    ${configCard(pickGroup(settings, "guard"), {
-      title: "输出风格",
-      desc: "发送前的硬性清理：emoji、句末句号、换行、单条字数",
-    })}
-    ${configCard(pickGroup(settings, "perception"), {
-      title: "看得懂什么",
-      desc: "合并转发、图片、语音、卡片要不要解析",
-    })}
+    <div class="settings-intro">这里决定「它怎么说话」和「它看得懂什么」。左边点板块 → 小节，右边直接改，改完点下面保存。</div>
+    ${bhTreeHtml(settings)}
     ${pageActions()}
   `;
+  bhBind(settings);
   bindConfigCards(view);
   bindPageSave();
 }
@@ -6952,10 +7477,18 @@ async function renderPermanentMemory() {
 
 async function renderMemoryLevels() {
   if (isNightUI() && typeof njMemoryLevels === "function") return njMemoryLevels();
-  const [levels, curve] = await Promise.all([
+  const [levels, curve, protect] = await Promise.all([
     get("page/memory/levels"),
     get("page/memory/forgetting", { days: 45 }),
+    get("page/memory/protect").catch(() => ({})),
   ]);
+  const prot = protect || {};
+  /* 接口没起来（比如插件还没重载）时这边是空对象。
+     别让弹窗顺着说「0 条」——那会让人以为库是空的。 */
+  const protKnown = typeof prot.active === "number";
+  const protCounts = protKnown
+    ? `活记忆 ${esc(prot.active)} 条 · 归档 ${esc(prot.archived)} 条 · 遗忘 ${esc(prot.forgotten)} 条`
+    : "读不到当前状态——插件大概还没重载";
   const modes = curve.modes || ["off", "dream", "balanced", "ebbinghaus"];
   const modeText = {
     off: "不衰减",
@@ -6990,6 +7523,23 @@ async function renderMemoryLevels() {
     .join("");
   view.innerHTML = `
     <section class="cfg-group">
+      <div class="cfg-head"><h3>记忆保护</h3><p>打开后全库停止衰减：不归档、不遗忘，并且把已经归档的全部捞回来</p></div>
+      <div class="pad">
+        <div class="page-actions">
+          <button class="${prot.enabled ? "" : "primary"}" id="pr-toggle">${
+            prot.enabled ? "关闭记忆保护" : "打开记忆保护"
+          }</button>
+          ${
+            Number(prot.forgotten || 0) > 0
+              ? `<button id="pr-forgotten">连遗忘池一起捞回来</button>`
+              : ""
+          }
+          <span class="saved" id="pr-msg"></span>
+        </div>
+        <p class="hint">${protCounts}${prot.enabled ? " · <b>保护中，正在停止衰减</b>" : ""}</p>
+      </div>
+    </section>
+    <section class="cfg-group">
       <div class="cfg-head"><h3>衰减档位</h3><p>决定一条记忆多久被忘掉。改完立刻生效，不用重启</p></div>
       <div class="pad">
         <div class="segmented" id="mode-row">${modeBtns}</div>
@@ -7016,6 +7566,52 @@ async function renderMemoryLevels() {
       <div class="pad"><ul class="plain-list">${dist}</ul></div>
     </section>`;
 
+  const prBtn = document.getElementById("pr-toggle");
+  if (prBtn)
+    prBtn.onclick = async () => {
+      if (!prot.enabled) {
+        const yes = await askConfirm(
+          protKnown
+            ? `打开记忆保护会把现在归档的 ${Number(prot.archived || 0)} 条记忆全部捞回来，并从此停止衰减。继续？`
+            : "打开记忆保护会把归档的记忆全部捞回来，并从此停止衰减。继续？",
+          { ok: "打开", cancel: "算了" }
+        );
+        if (!yes) return;
+      }
+      prBtn.disabled = true;
+      try {
+        const res = await post("page/memory/protect/save", { enabled: !prot.enabled });
+        settingsCache = null;
+        await renderMemoryLevels();
+        askToast(
+          prot.enabled ? "已关闭，衰减从今天接着算" : `已打开，捞回 ${Number((res && res.restored) || 0)} 条`,
+          "ok"
+        );
+      } catch (err) {
+        prBtn.disabled = false;
+        askToast(err.message || "没成功", "err");
+      }
+    };
+  const prForgotten = document.getElementById("pr-forgotten");
+  if (prForgotten)
+    prForgotten.onclick = async () => {
+      const total = Number(prot.forgotten || 0);
+      const yes = await askConfirm(
+        `把遗忘池里的 ${total} 条也全部捞回来？这些大多是很久以前、已经淡到看不见的记忆，捞回来会一并算进检索范围。`,
+        { ok: "一起捞", cancel: "算了" }
+      );
+      if (!yes) return;
+      prForgotten.disabled = true;
+      try {
+        const res = await post("page/memory/protect/save", { enabled: true, include_forgotten: true });
+        settingsCache = null;
+        await renderMemoryLevels();
+        askToast(`又捞回 ${Number((res && res.restored) || 0)} 条`, "ok");
+      } catch (err) {
+        prForgotten.disabled = false;
+        askToast(err.message || "没成功", "err");
+      }
+    };
   document.querySelectorAll("[data-mode]").forEach((btn) => {
     btn.onclick = async () => {
       await post("page/memory/forgetting/save", { mode: btn.dataset.mode });

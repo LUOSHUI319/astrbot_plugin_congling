@@ -361,6 +361,7 @@ async function njOverview() {
   const peerOn = !!((state.compat || {}).present || {})["astrbot_plugin_fish_heart"];
   const entries = [
     ["persona", "人格", "人设来源、说话方式", "i-user", ""],
+    ["hub", "会话统合", "管理同一主会话的窗口", "i-grid", ""],
     ["behavior", "行为", "回不回、怎么分句", "i-slide", ""],
     ["memory", "记忆", "记什么、忘多少", "i-book", "gold"],
     ["night", "长夜", "作息、精力、梦境", "i-moon", "violet"],
@@ -817,12 +818,11 @@ async function njBehavior() {
         { label: "引用概率", value: `${Math.round(Number(valueOf("quote_probability", 0)) * 100)}%` },
       ],
     })}
-    ${configCard(pickGroup(settings, "humanize"), { title: "什么情况下回", desc: "阈值越高越少接话；分句条数决定它一次发几条" })}
-    ${configCard(pickGroup(settings, "guard"), { title: "输出风格", desc: "发送前的硬性清理：emoji、句末句号、换行、单条字数" })}
-    ${configCard(pickGroup(settings, "perception"), { title: "看得懂什么", desc: "合并转发、图片、语音、卡片要不要解析" })}
+    ${bhTreeHtml(settings)}
     ${pageActions("保存本页设置")}
   `;
   njBindSettings(view);
+  bhBind(settings);
 }
 
 
@@ -1652,6 +1652,130 @@ async function njM3Sessions() {
 /* 永久记忆：只看 mem_level = 0 这一档。
    它和普通记忆不是一回事——不衰减、不会被淡忘、检索里永远排最前面，
    混在几万条列表里翻根本看不见。所以单独给一页。 */
+/* ------------------------------------------------------------------ 生活记忆（夜航版）
+   2026-12-14：生活插件的手札同步进来，检索归从绫这边。
+   版式照抄「记忆时间轴」那一页：nj-mem-stats + 时间轴那只框 + nj-ev 记忆条（同款，不另起炉灶）。
+   没检测到生活插件 → 整页只放一行「功能开发中」。 */
+let njLifeMemQuery = "";
+
+/* 每条生活记忆的左色条随机取一个色（按 ref 散列，刷新不变、不闪）。
+   色板 LIFE_NOTE_COLORS 定义在 app.js —— 两个脚本同处一个全局域，别重复声明 const。 */
+function njLifeNoteColor(row) {
+  const palette = (typeof LIFE_NOTE_COLORS !== "undefined" && LIFE_NOTE_COLORS) || ["#9bc4b1", "#d2a968", "#ab9cc8"];
+  const key = String(row.ref || row.id || "");
+  let h = 0;
+  for (let i = 0; i < key.length; i += 1) h = (h * 31 + key.charCodeAt(i)) % 9973;
+  return palette[h % palette.length];
+}
+
+function njLifeMemCard(row) {
+  const color = njLifeNoteColor(row);
+  const lvl = (typeof LIFE_LEVELS !== "undefined" && LIFE_LEVELS[row.level]) || "随记";
+  const where = row.topic_name ? `主题·${row.topic_name}` : "生活插件";
+  const extra = [row.importance == null ? "重要度 未标（她自己还没定级）" : `重要度 ${row.importance}/5`];
+  if (row.tool) extra.push("工具 " + String(row.tool).split(",").map((x) => x.trim()).join(" / "));
+  if (row.unfinished) extra.push("还惦记着：" + row.unfinished);
+  return `<article class="nj-ev" data-kind="life" style="--kindc:${color}">
+    <div class="nj-ev-head">
+      <span class="nj-kind" style="color:${color};border-color:${color}44;background:${color}1a">生活</span>
+      <span class="nj-kind">${esc(lvl)}</span>
+      <span class="nj-ev-where">${esc(where)}</span>
+      <span class="nj-ev-time">${esc(typeof lifeTime === "function" ? lifeTime(row.written_at) : "")}</span>
+    </div>
+    <p>${esc(row.text || "")}</p>
+    <div class="nj-ev-extra"><span class="nj-hint">${esc(extra.join("　"))}</span></div>
+  </article>`;
+}
+
+async function njLifeMemory() {
+  njShell();
+  njTitle("04");
+  const st = await get("life-memory/state").catch(() => null);
+  if (!st || !st.installed) {
+    view.innerHTML = njPage(
+      `<div class="nj-mem-stats"><div class="nj-ms"><span class="nj-ms-label">生活记忆</span><b>—</b><span class="note">未检测到生活插件</span></div></div>`,
+      '<div class="nj-empty">功能开发中</div>'
+    );
+    return;
+  }
+  const data = await get("life-memory/list", { q: njLifeMemQuery, limit: 60 }).catch(() => ({}));
+  const items = data.items || [];
+
+  /* 按天分组 —— 跟记忆时间轴同一套日期锚点（nj-tl-group / nj-tl-date） */
+  const groups = [];
+  for (const row of items) {
+    const key = row.day_key || "";
+    let g = groups[groups.length - 1];
+    if (!g || g.key !== key) { g = { key, rows: [] }; groups.push(g); }
+    g.rows.push(row);
+  }
+  const timeline = groups.length
+    ? groups.map((g) => `<div class="nj-tl-group">
+        <div class="nj-tl-date"><b>${esc(String(g.key || "").replaceAll("-", "."))}</b><span>${g.rows.length} 条</span></div>
+        ${g.rows.map(njLifeMemCard).join("")}</div>`).join("")
+    : '<div class="nj-empty">还没有同步到生活记忆</div>';
+
+  const note = st.use_congling === false ? "生活插件没开 use_congling"
+    : st.error ? "上次同步出错：" + st.error
+      : st.last_sync ? "上次同步 " + lifeTime(st.last_sync * 1000) : "还没同步过";
+
+  const memHero = `<div class="nj-mem-stats">
+      <div class="nj-ms"><span class="nj-ms-label">已同步</span><b>${esc(st.active || 0)}</b><span class="unit">条</span><span class="note">全量</span></div>
+      <div class="nj-ms"><span class="nj-ms-label">已撤权</span><b>${esc(st.withdrawn || 0)}</b><span class="unit">条</span><span class="note">不检索</span></div>
+      <div class="nj-ms"><span class="nj-ms-label">对话召回</span><b class="word">${st.inject ? "开" : "关"}</b><span class="note">开关</span></div>
+      <div class="nj-ms"><span class="nj-ms-label">生活插件</span><b class="word">${esc(st.version || "—")}</b><span class="note">${esc(note)}</span></div>
+    </div>`;
+
+  view.innerHTML = njPage(memHero, `
+    <div class="nj-toolbar">
+      <label class="nj-search">
+        <svg aria-hidden="true"><use href="#i-search"></use></svg>
+        <input type="search" id="nj-life-key" placeholder="找一条记下的…" value="${esc(njLifeMemQuery)}" />
+        <span class="nj-kbd">回车</span>
+      </label>
+      <button class="nj-btn sm" id="nj-life-go">筛选</button>
+      <button class="nj-btn sm" id="nj-life-sync">立即同步</button>
+      <span class="nj-hint">${esc(lifeOverview(st))}</span>
+      <button class="nj-btn sm" id="nj-life-inject">${st.inject ? "参与对话召回 · 开" : "参与对话召回 · 关"}</button>
+    </div>
+    <div class="nj-mem-body" style="grid-template-columns:minmax(0,1fr)">
+      <section class="nj-card nj-timeline-card nj-mem-card">
+        <div class="nj-card-head"><h3>生活记忆</h3><span class="note">${items.length} 条 · 框内上下滑</span></div>
+        <div class="nj-scroll nj-mem-scroll"><div class="nj-timeline">${timeline}</div></div>
+        <div class="nj-scroll-fade"></div>
+      </section>
+    </div>
+  `, { plain: true, bodyClass: "is-mem is-mem-tl" });
+
+  const go = () => {
+    const box = document.getElementById("nj-life-key");
+    njLifeMemQuery = (box && box.value) || "";
+    njLifeMemory();
+  };
+  const goBtn = document.getElementById("nj-life-go");
+  if (goBtn) goBtn.onclick = go;
+  const key = document.getElementById("nj-life-key");
+  if (key) key.onkeydown = (ev) => {
+    if (ev.key === "Enter") { ev.preventDefault(); go(); }
+  };
+  const syncBtn = document.getElementById("nj-life-sync");
+  if (syncBtn) syncBtn.onclick = async () => {
+    syncBtn.disabled = true;
+    try { const out=await post("life-memory/sync", {});if(out?.result?.error)throw Error(out.result.error);njToast(out?.result?.pulled!=null?`核对完成 · ${out.result.pulled} 条`:'暂未同步，请检查协作状态',out?.result?.pulled!=null?'ok':'err'); njLifeMemory(); }
+    catch (err) { syncBtn.disabled = false; njToast(err.message || "同步没成", "err"); }
+  };
+  const injBtn = document.getElementById("nj-life-inject");
+  if (injBtn) injBtn.onclick = async () => {
+    injBtn.disabled = true;
+    try { await post("life-memory/inject", { enabled: !st.inject }); njLifeMemory(); }
+    catch (err) { injBtn.disabled = false; njToast(err.message || "没改成", "err"); }
+  };
+  /* 跟记忆时间轴一样：点一下展开 extra（重要度 / 工具 / 还惦记着） */
+  view.querySelectorAll(".nj-ev").forEach((card) => {
+    card.onclick = () => card.classList.toggle("is-open");
+  });
+}
+
 async function njPermanentMemory() {
   njShell();
   njTitle("04");
@@ -1731,7 +1855,18 @@ async function njPermanentMemory() {
 async function njMemoryLevels() {
   njShell();
   njTitle("04");
-  const [levels, curve] = await Promise.all([get("page/memory/levels"), get("page/memory/forgetting", { days: 45 })]);
+  const [levels, curve, protect] = await Promise.all([
+    get("page/memory/levels"),
+    get("page/memory/forgetting", { days: 45 }),
+    get("page/memory/protect").catch(() => ({})),
+  ]);
+  const prot = protect || {};
+  /* 接口没起来（比如插件还没重载）时这边是空对象。
+     别让弹窗顺着说「0 条」——那会让人以为库是空的。 */
+  const protKnown = typeof prot.active === "number";
+  const protCounts = protKnown
+    ? `活记忆 ${esc(prot.active)} 条 · 归档 ${esc(prot.archived)} 条 · 遗忘 ${esc(prot.forgotten)} 条`
+    : "读不到当前状态——插件大概还没重载";
   const modes = curve.modes || ["off", "dream", "balanced", "ebbinghaus"];
   const modeText = { off: "不衰减", dream: "长夜式", balanced: "均衡", ebbinghaus: "保守" };
   const modeBtns = modes
@@ -1773,7 +1908,30 @@ async function njMemoryLevels() {
         { label: "命中加成", value: curve.hit_boost },
       ],
     })}
-    <div class="nj-head" style="margin-top:22px"><h2>衰减档位</h2><span>改完立刻生效，不用重启</span></div>
+    <div class="nj-head" style="margin-top:22px"><h2>记忆保护</h2><span>一开就全库不衰减，归档的也全部捞回来</span></div>
+    <section class="cfg-group">
+      <div class="cfg-head">
+        <h3>${prot.enabled ? "保护中 · 正在停止衰减" : "未开启"}</h3>
+        <p>${protCounts}</p>
+      </div>
+      <div class="pad">
+        <div class="nj-actions">
+          <button class="nj-btn ${prot.enabled ? "" : "primary"}" id="nj-pr-toggle">${
+            prot.enabled ? "关闭记忆保护" : "打开记忆保护"
+          }</button>
+          ${
+            Number(prot.forgotten || 0) > 0
+              ? `<button class="nj-btn" id="nj-pr-forgotten">连遗忘池一起捞回来</button>`
+              : ""
+          }
+          <span class="nj-chip" style="margin-left:auto">${
+            prot.enabled ? "衰减已停" : "按下面的档位衰减"
+          }</span>
+        </div>
+      </div>
+    </section>
+
+    <div class="nj-head"><h2>衰减档位</h2><span>改完立刻生效，不用重启</span></div>
     <section class="cfg-group">
       <div class="cfg-head"><h3>模式</h3><p>决定一条记忆多久被忘掉</p></div>
       <div class="pad">
@@ -1809,6 +1967,52 @@ async function njMemoryLevels() {
     </section>
   `;
 
+  const njPr = document.getElementById("nj-pr-toggle");
+  if (njPr)
+    njPr.onclick = async () => {
+      if (!prot.enabled) {
+        const yes = await njConfirm(
+          protKnown
+            ? `打开后会把这 ${Number(prot.archived || 0)} 条归档记忆全部捞回来，并从此停止衰减。继续？`
+            : "打开后会把归档的记忆全部捞回来，并从此停止衰减。继续？",
+          { ok: "打开", cancel: "算了" }
+        );
+        if (!yes) return;
+      }
+      njPr.disabled = true;
+      try {
+        const res = await post("page/memory/protect/save", { enabled: !prot.enabled });
+        settingsCache = null;
+        await njMemoryLevels();
+        njToast(
+          prot.enabled ? "已关闭，衰减从今天接着算" : `已打开，捞回 ${Number((res && res.restored) || 0)} 条`,
+          "ok"
+        );
+      } catch (err) {
+        njPr.disabled = false;
+        njToast(err.message || "没成功", "err");
+      }
+    };
+  const njPrF = document.getElementById("nj-pr-forgotten");
+  if (njPrF)
+    njPrF.onclick = async () => {
+      const yes = await njConfirm(
+        `把遗忘池里的 ${Number(prot.forgotten || 0)} 条也捞回来？这些大多已经淡到看不见了。`,
+        { ok: "一起捞", cancel: "算了" }
+      );
+      if (!yes) return;
+      njPrF.disabled = true;
+      try {
+        const res = await post("page/memory/protect/save", { enabled: true, include_forgotten: true });
+        settingsCache = null;
+        await njMemoryLevels();
+        njToast(`又捞回 ${Number((res && res.restored) || 0)} 条`, "ok");
+      } catch (err) {
+        njPrF.disabled = false;
+        njToast(err.message || "没成功", "err");
+      }
+    };
+
   view.querySelectorAll("#nj-mode [data-mode]").forEach((btn) => {
     btn.onclick = async () => {
       try {
@@ -1838,15 +2042,43 @@ async function njMemoryLevels() {
 }
 
 /* ------------------------------------------------------------ 好感度 */
+/* 2026-12 改版：这页以前是左右两栏 —— 左边好感卡 + 排行，右边一整个「六档」
+   设置占掉半壁，而它是几个月才动一次的设置项。现在收成单列：
+     - 右栏那块折进 <details>，默认收起，要点开才看得到；
+     - 原来的单张「最高好感」卡换成一条轮播：好感达到门槛的人各占一张
+       好感刻度卡，自动轮播；门槛由使用者自己填，记在 localStorage。
+   门槛默认取第 5 档（「亲近」）的分数，档位改了也还跟着走。 */
+let njAffCarTimer = null;
+const NJ_AFF_CAR_KEY = "congling.affinity.carouselMin";
+
+function njAffCarMinRead(fallback) {
+  try {
+    const raw = localStorage.getItem(NJ_AFF_CAR_KEY);
+    if (raw !== null && raw !== "") {
+      const v = Number(raw);
+      if (Number.isFinite(v) && v >= 0) return Math.min(1000, Math.round(v));
+    }
+  } catch (err) {}
+  return fallback;
+}
+
+function njAffCarMinDefault(thresholds) {
+  const list = (thresholds || []).map((n) => Number(n) || 0);
+  const guess = list.length >= 5 ? list[4] : 650;
+  return Number.isFinite(guess) && guess >= 0 ? guess : 650;
+}
+
 async function njAffinityPage() {
   njShell();
   njTitle("04");
+  if (njAffCarTimer) {
+    clearInterval(njAffCarTimer);
+    njAffCarTimer = null;
+  }
   const data = await get("page/affinity");
   const names = data.names || ["陌生", "眼熟", "熟人", "朋友", "亲近", "交心"];
   const thresholds = data.thresholds || [0, 100, 250, 450, 650, 850];
   const ranking = (data.ranking || []).slice(0, 10);
-  const top = ranking[0] || {};
-  const score = Number(top.score) || 0;
 
   const nameInputs = names
     .map(
@@ -1886,44 +2118,173 @@ async function njAffinityPage() {
         .join("")}</ol>`
     : '<div class="nj-empty">还没有好感度记录</div>';
 
+  const minDefault = njAffCarMinDefault(thresholds);
+  const minValue = njAffCarMinRead(minDefault);
+
   view.innerHTML = `
-    <div class="nj-split" style="grid-template-columns:minmax(0,1.25fr) minmax(0,1fr)">
-      <div>
-        ${njAffCard(score, data, "最高好感")}
-        <div class="nj-head"><h2>排行</h2><span>按分数从高到低</span></div>
-        <section class="nj-card">
-          ${rankHtml}
-          <div class="nj-actions" style="margin-top:12px">
-            <button class="nj-btn" id="nj-aff-settle">立刻结算一次</button>
-            <span class="nj-msg" id="nj-aff-settle-msg"></span>
+    <div class="nj-aff-page">
+      <div class="nj-head" style="margin-top:0"><h2>好感度展示</h2><span>好感榜里达到门槛的人，轮着看</span></div>
+      <section class="nj-card nj-aff-car-card">
+        <div class="nj-aff-car-bar">
+          <label class="nj-aff-car-min">轮播门槛
+            <input type="number" id="nj-aff-min" min="0" max="1000" step="10" value="${minValue}" />
+            分以上
+          </label>
+          <span class="nj-aff-car-count" id="nj-aff-car-count"></span>
+        </div>
+        <div class="nj-aff-car" id="nj-aff-car"></div>
+      </section>
+
+      <div class="nj-head"><h2>排行</h2><span>按分数从高到低</span></div>
+      <section class="nj-card">
+        ${rankHtml}
+        <div class="nj-actions" style="margin-top:12px">
+          <button class="nj-btn" id="nj-aff-settle">立刻结算一次</button>
+          <span class="nj-msg" id="nj-aff-settle-msg"></span>
+        </div>
+      </section>
+
+      <details class="nj-aff-fold">
+        <summary><b>阶段与门槛</b><small>六个档位的名字与分数、单日最大变化、多久不说话开始掉</small></summary>
+        <div class="nj-aff-fold-body">
+          <div class="row" style="margin-bottom:12px">${nameInputs}</div>
+          <div class="row" style="margin-bottom:12px">${thInputs}</div>
+          <div class="row">
+            <div class="field" style="margin:0;flex:1"><label>单日最大变化</label>
+              <input type="number" step="1" id="nj-aff-max" value="${esc(data.max_daily_delta)}" /></div>
+            <div class="field" style="margin:0;flex:1"><label>多少天不说话开始掉</label>
+              <input type="number" step="1" id="nj-aff-neglect" value="${esc(data.neglect_days)}" /></div>
           </div>
-        </section>
-      </div>
-      <div>
-        <div class="nj-head" style="margin-top:0"><h2>阶段与门槛</h2><span>名字和分数都能改</span></div>
-        <section class="cfg-group">
-          <div class="cfg-head"><h3>六档</h3><p>门槛从 0 往上加</p></div>
-          <div class="pad">
-            <div class="row" style="margin-bottom:12px">${nameInputs}</div>
-            <div class="row" style="margin-bottom:12px">${thInputs}</div>
-            <div class="row">
-              <div class="field" style="margin:0;flex:1"><label>单日最大变化</label>
-                <input type="number" step="1" id="nj-aff-max" value="${esc(data.max_daily_delta)}" /></div>
-              <div class="field" style="margin:0;flex:1"><label>多少天不说话开始掉</label>
-                <input type="number" step="1" id="nj-aff-neglect" value="${esc(data.neglect_days)}" /></div>
-            </div>
-            <div class="nj-actions">
-              <button class="nj-btn primary" id="nj-aff-save">保存好感度设置</button>
-              <span class="nj-msg" id="nj-aff-msg"></span>
-            </div>
-            <p class="hint" style="margin:10px 0 0">当前状态：${data.enabled ? "启用" : "关闭"}；${
-              data.editable ? "面板可手改" : "面板只读"
-            }</p>
+          <div class="nj-actions">
+            <button class="nj-btn primary" id="nj-aff-save">保存好感度设置</button>
+            <span class="nj-msg" id="nj-aff-msg"></span>
           </div>
-        </section>
-      </div>
+          <p class="hint" style="margin:10px 0 0">当前状态：${data.enabled ? "启用" : "关闭"}；${
+            data.editable ? "面板可手改" : "面板只读"
+          }</p>
+        </div>
+      </details>
     </div>
   `;
+
+  /* ------------ 门槛以上的好感度轮播 ------------ */
+  const carEl = document.getElementById("nj-aff-car");
+  const countEl = document.getElementById("nj-aff-car-count");
+  const minInput = document.getElementById("nj-aff-min");
+  let carList = [];
+  let carIdx = 0;
+
+  function carGo(i) {
+    const track = document.getElementById("nj-aff-car-track");
+    if (!track || !carList.length) return;
+    const n = carList.length;
+    carIdx = ((i % n) + n) % n;
+    track.style.transform = `translateX(-${carIdx * 100}%)`;
+    carEl.querySelectorAll(".nj-aff-car-dot").forEach((dot, k) => {
+      dot.classList.toggle("is-on", k === carIdx);
+    });
+  }
+
+  function carStart() {
+    if (njAffCarTimer) {
+      clearInterval(njAffCarTimer);
+      njAffCarTimer = null;
+    }
+    if (carList.length < 2) return;
+    njAffCarTimer = setInterval(() => {
+      /* 页面被换掉之后这个定时器会把新页的轨道也推走，所以每拍都确认自己在不在 */
+      const track = document.getElementById("nj-aff-car-track");
+      if (!track) {
+        clearInterval(njAffCarTimer);
+        njAffCarTimer = null;
+        return;
+      }
+      carGo(carIdx + 1);
+    }, 6000);
+  }
+
+  function carPaint() {
+    const raw = Number(minInput ? minInput.value : minDefault);
+    const min = Number.isFinite(raw) && raw > 0 ? raw : 0;
+    carList = ranking.filter((row) => Number(row.score || 0) >= min);
+    if (!carList.length) {
+      if (countEl) countEl.textContent = "0 位达标";
+      carEl.innerHTML = `<div class="nj-empty">好感榜前 ${ranking.length} 位里还没有人达到 ${min} 分</div>`;
+      if (njAffCarTimer) {
+        clearInterval(njAffCarTimer);
+        njAffCarTimer = null;
+      }
+      return;
+    }
+    if (countEl) countEl.textContent = `${carList.length} 位达标`;
+    if (carIdx >= carList.length) carIdx = 0;
+    carEl.innerHTML = `
+      <div class="nj-aff-car-view">
+        <div class="nj-aff-car-track" id="nj-aff-car-track">
+          ${carList
+            .map(
+              (row) =>
+                `<div class="nj-aff-car-slide">${njAffCard(
+                  Math.round(Number(row.score) || 0),
+                  data,
+                  row.name || row.subject_key
+                )}</div>`
+            )
+            .join("")}
+        </div>
+      </div>
+      ${
+        carList.length > 1
+          ? `<button type="button" class="nj-aff-car-nav prev" data-car="-1" title="上一位">‹</button>
+             <button type="button" class="nj-aff-car-nav next" data-car="1" title="下一位">›</button>`
+          : ""
+      }
+      <div class="nj-aff-car-dots">${carList
+        .map(
+          (row, i) =>
+            `<button type="button" class="nj-aff-car-dot" data-car-go="${i}" title="${esc(
+              row.name || row.subject_key || ""
+            )}"></button>`
+        )
+        .join("")}</div>`;
+    carGo(carIdx);
+    carEl.querySelectorAll("[data-car]").forEach((btn) => {
+      btn.onclick = () => {
+        carGo(carIdx + Number(btn.dataset.car));
+        carStart();
+      };
+    });
+    carEl.querySelectorAll("[data-car-go]").forEach((dot) => {
+      dot.onclick = () => {
+        carGo(Number(dot.dataset.carGo));
+        carStart();
+      };
+    });
+    if (typeof njBindAffCards === "function") njBindAffCards(carEl);
+    carStart();
+  }
+
+  if (minInput) {
+    minInput.addEventListener("change", () => {
+      let v = Number(minInput.value);
+      if (!Number.isFinite(v) || v < 0) v = 0;
+      if (v > 1000) v = 1000;
+      minInput.value = String(Math.round(v));
+      try {
+        localStorage.setItem(NJ_AFF_CAR_KEY, minInput.value);
+      } catch (err) {}
+      carIdx = 0;
+      carPaint();
+    });
+  }
+  carEl.addEventListener("mouseenter", () => {
+    if (njAffCarTimer) {
+      clearInterval(njAffCarTimer);
+      njAffCarTimer = null;
+    }
+  });
+  carEl.addEventListener("mouseleave", () => carStart());
+  carPaint();
 
   document.getElementById("nj-aff-save").onclick = async () => {
     const msg = document.getElementById("nj-aff-msg");

@@ -22,7 +22,7 @@ PHRASE = "删除所有记忆"
 TABLES = (
     "mem_atom_tag", "mem_edge", "mem_atom", "mem_episode", "mem_entity",
     "mem_profile", "mem_subject", "affinity", "persona_state", "mem_diary",
-    "event_ledger", "night_dream_plan",
+    "event_ledger", "night_dream_plan", "hub_seen", "hub_events",
     # 1.4.0：关系表和自定义板块定义也要清。漏掉它们，全量重置之后会剩一堆
     # 指向已删用户的孤儿数据，面板上还能看到「恋人：望山」，但记忆全没了。
     "mem_relation", "mem_profile_section",

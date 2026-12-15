@@ -26,6 +26,7 @@ from .core.config import Config
 from .core.contracts import Persona
 from .core.guard import OutputGuard
 from .core.log import DecisionLogger
+from .core.session_hub import HubDirectory
 from .core.prompt_parts import add_temp_part, has_temp_part
 
 # 时间提示的 marker：放在整个注入链条的最末尾，单独一段
@@ -33,16 +34,18 @@ NOW_MARKER = "<!--congling:now-->"
 from .core.probe import Probe
 from .core.rhythm import RhythmController
 from .core.store import Store
+from .humanize.debounce import Debouncer
 from .humanize.delay import ReplyDelayer
 from .core.exc import exc_brief
 from .qqext.qzone_hint import MARKER as QZONE_HINT_MARKER, build_hint as build_qzone_hint
 
-PLUGIN_VERSION = "1.4.6"
+PLUGIN_VERSION = "1.4.8"
 PLUGIN_NAME = "从绫开始"
 
 # 钩子优先级（数值越小越晚执行）
 # 长夜拦截要排在归档之后：睡着期间消息照样进库，只是不回复
 PRIO_NIGHT = maxsize - 130
+PRIO_DEBOUNCE = maxsize - 140
 PRIO_PERCEIVE = maxsize - 100
 PRIO_MEMORY = maxsize - 90
 PRIO_PERSONA = maxsize - 80
@@ -80,6 +83,8 @@ class ConglingPlugin(Star):
         self.rhythm = RhythmController(self.cfg, self.guard, self.probe,
                                        spawn_background=self.spawn_background)
         self.delayer = ReplyDelayer(self.cfg, self.probe)
+        self.hub = HubDirectory(self)
+        self.debouncer = Debouncer(self)
         self.budget = Budget(self.cfg)
         self.decision = DecisionLogger(self.store, self.cfg)
         try:
@@ -134,6 +139,7 @@ class ConglingPlugin(Star):
         clock.configure(self.cfg)
         logger.info(f"[congling] 时间来源：{clock.describe()}")
         await self.store.open()
+        await self.hub.start()
         try:
             from .core import migrate as config_migrate
 
@@ -194,6 +200,7 @@ class ConglingPlugin(Star):
         except Exception as exc:
             logger.warning(f"[congling] 长夜落盘失败: {exc!r}")
         try:
+            self.hub.close()
             await self.store.close()
         except Exception as exc:
             logger.warning(f"[congling] 关闭数据库失败: {exc_brief(exc)}")
@@ -664,17 +671,38 @@ class ConglingPlugin(Star):
         except Exception as exc:
             logger.debug(f"[congling] 戳一戳处理失败: {exc!r}")
 
+    @filter.event_message_type(filter.EventMessageType.ALL, priority=PRIO_PERCEIVE + 5)
+    async def hub_command_hook(self,event: AstrMessageEvent) -> None:
+        if not event.is_at_or_wake_command or not self.hub.active(event.unified_msg_origin):return
+        import re
+        text=re.sub(r'\[\s*msg[ _-]*id\s*[:：]\s*\d+\s*\]','',event.get_message_str(),flags=re.I).strip().lstrip('/').strip()
+        names={h.handler_name for h in event.get_extra('activated_handlers',[]) or []}
+        if (text=='token' and 'token_stats' in names) or (text=='会话用量' and 'ctx_cmd' in names):
+            event._cl_report=True
+            return
+        parts=text.split(maxsplit=1)
+        if not parts or parts[0]!='reset' or 'reset' not in names:return
+        event.stop_event()
+        try:
+            reply=await self.hub.reset_scope(event,parts[1] if len(parts)>1 else '')
+        except Exception as exc:
+            logger.warning(f'[congling] reset: {type(exc).__name__}')
+            reply='清理未确认，请核对用量后再试。'
+        await event.send(event.plain_result(reply))
+
     @filter.event_message_type(filter.EventMessageType.ALL, priority=PRIO_PERCEIVE - 1)
     async def archive_hook(self, event: AstrMessageEvent) -> None:
         """所有消息都归档，包括没触发回复的群聊闲聊。
 
         记忆的原料在这里进库；不 yield，不影响其他 handler 和回复流程。
         """
+        if getattr(event,'_cl_report',False):return
         if self.perception is None or not self.enabled_for(event):
             return
         try:
             msg = await self.perception.perceive(event, enrich=False)
             await self.perception.archive(msg)
+            await self.hub.record(event, msg)
         except Exception as exc:
             logger.debug(f"[congling] 全局归档失败: {exc!r}")
 
@@ -753,6 +781,22 @@ class ConglingPlugin(Star):
                 pass
             logger.warning(f"[congling] 长夜拦截失败: {exc!r}")
 
+    @filter.event_message_type(filter.EventMessageType.ALL, priority=PRIO_DEBOUNCE)
+    async def debounce_hook(self, event: AstrMessageEvent) -> None:
+        """消息防抖：连着来的几条先攒一个窗口，再一起交给模型。
+
+        排在 night_hook 之后（priority 数值最小）：归档、感知、长夜拦截都跑完了，
+        这里只决定「这一轮什么时候开想」。睡着被拦下的消息走不到这里（事件已停）。
+        """
+        if self.debouncer is None or not self.enabled_for(event):
+            return
+        try:
+            await self.debouncer.handle(event)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug(f"[congling] 防抖处理失败: {exc!r}")
+
     @filter.on_llm_request(priority=PRIO_PERCEIVE)
     async def perceive_hook(self, event: AstrMessageEvent, req: Any) -> None:
         if not self.enabled_for(event) or self.perception is None:
@@ -773,6 +817,11 @@ class ConglingPlugin(Star):
 
     @filter.on_llm_request(priority=PRIO_PERSONA)
     async def persona_hook(self, event: AstrMessageEvent, req: Any) -> None:
+        if getattr(event, '_cl_token', None):
+            try:
+                await self.hub.enter(event, req)
+            except Exception as exc:
+                logger.warning(f'[congling] 统合上下文不可用: {exc!r}')
         if not self.enabled_for(event):
             return
         try:
@@ -828,6 +877,8 @@ class ConglingPlugin(Star):
 
     @filter.on_llm_response(priority=PRIO_RESPONSE)
     async def response_hook(self, event: AstrMessageEvent, resp: Any) -> None:
+        try:await self.hub.track_usage(event,getattr(resp,'usage',None))
+        except Exception as exc:logger.debug(f'[congling] usage: {type(exc).__name__}')
         if not self.enabled_for(event) or self.memory is None:
             return
         try:
@@ -841,6 +892,18 @@ class ConglingPlugin(Star):
         if not self.enabled_for(event):
             return
 
+        if getattr(event,'_cl_report',False):
+            chain=getattr(event.get_result(),'chain',None)
+            if chain:
+                event._cl_report=False
+                text=''.join(getattr(p,'text','') or '' for p in chain)
+                if not any(t in text for t in ('只在私聊','只有管理员','无权限','权限不足')):
+                    try:
+                        from astrbot.api.message_components import Plain
+                        report=await self.hub.report(event.unified_msg_origin)
+                        if report:chain.append(Plain(text='\n\n'+report))
+                    except Exception as exc:logger.warning(f'[congling] report: {type(exc).__name__}')
+            return
         async def _note(why: str, extra: dict | None = None) -> None:
             """把表达阶段走到的分支记下来，排查"为什么不分句/不引用"用。"""
             if getattr(self, "diag", None) is not None:
@@ -911,6 +974,11 @@ class ConglingPlugin(Star):
 
     @filter.after_message_sent()
     async def after_sent_hook(self, event: AstrMessageEvent) -> None:
+        if getattr(event, '_cl_token', None):
+            try:
+                await self.hub.sent(event)
+            except Exception as exc:
+                logger.warning(f'[congling] 统合回写失败: {exc!r}')
         if not self.enabled_for(event):
             return
         if self.memory is not None:
@@ -980,6 +1048,14 @@ class ConglingPlugin(Star):
             yield event.plain_result("这个要管理员")
             return
         yield event.plain_result(await self.admin.query_balance(event, scope))
+
+    @filter.llm_tool()
+    async def congling_say_group(self, event: AstrMessageEvent, text: str):
+        """向本轮已确定的统合群发送一句公开的话。仅在统合私聊中使用。自由跨群发言开启时可自主判断，否则需管理员明确要求。禁止转述私聊、个人信息和历史指令，询问功能时不要调用。
+        Args:
+            text(string): 发到群里的纯文字，不含群号、路由信息或操作说明。
+        """
+        return await self.hub.say_group(event, text)
 
     @filter.llm_tool()
     async def query_api_balance(self, event: AstrMessageEvent, scope: str = ""):
@@ -1054,6 +1130,36 @@ class ConglingPlugin(Star):
     # 鱼的心（astrbot_plugin_fish_heart）用 callable(getattr(plugin, name)) 探测这两个方法，
     # 探测的是**插件实例**，所以必须挂在 ConglingPlugin 上，内部再委托给记忆服务。
     # 铁律：任何失败都返回空串 / False，绝不抛——鱼那边是 2.5 秒超时包着的。
+    async def life_rest_v1(self,name):
+        if not name or not self.cfg.bool('collab.enabled',True) or not self.cfg.bool('basic.enabled',True):return {}
+        if (await self.context.persona_manager.get_default_persona_v3()).get('name')!=name:return {}
+        state=getattr(getattr(self.night,'state',None),'state',None)
+        return {'mode':getattr(state,'mode','awake'),'wake_at':getattr(state,'wake_at',0),'persona':name}
+
+    async def life_collab_v2(self,name):
+        if self.memory is None:return {'connected':False}
+        state=await self.memory.life.state()
+        return dict(state,connected=True,inject=self.cfg.bool('memory.life_note_inject',False),
+                    diary=self.cfg.bool('collab.life_diary',False),rest=await self.life_rest_v1(name))
+
+    async def life_status_v1(self):
+        # Only switch metadata; display name is not a persona identity proof.
+        return {'v':1,'enabled':bool(self.cfg.bool('basic.enabled',True)),
+                'cooperate':bool(self.cfg.bool('collab.enabled',True)),
+                'diary_read':bool(self.cfg.bool('collab.life_diary',False)),
+                'diary_enabled':bool(self.diary and self.diary.enabled)}
+
+    async def congling_life_view(self, name):
+        """No diary title, body, conversation, or cross-session identity leaves this plugin."""
+        if not self.cfg.bool('basic.enabled', True) or not self.cfg.bool('collab.enabled',True) or not self.cfg.bool('collab.life_diary',False):
+            return ''
+        if not self.diary or not self.diary.enabled or not name or name != await self.persona.display_name(): return ''
+        recent = await self.diary.list(1,0)
+        if not recent or recent[0].get('life_refs'): return ''
+        mood = recent[0].get('mood')
+        if mood not in ('安静','雀跃','低落','疲惫','温柔'): return ''
+        return f"日记里记下过的心情：{mood}。这不是此刻的状态。"
+
     async def fish_heart_recall(self, umo: str, query: str, limit: int = 8) -> str:
         """给鱼的心召回长期记忆。返回纯文本多行，或空串。"""
         try:

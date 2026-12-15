@@ -29,6 +29,7 @@ from .affinity import Affinity
 from .atom import AtomStore, norm_hash
 from .extractor import MemoryExtractor
 from .grade import LevelJudge
+from .life_sync import LifeMemorySync
 from .ledger import EventLedger, PRIVATE_AUDIENCE
 from .profile import ProfileBook
 from .relation import RelationBook
@@ -59,6 +60,8 @@ class MemoryService:
         # 构造顺序在 affinity 之后：affinity 要问关系得等运行时，不能在这里互相持有。
         self.relations = RelationBook(plugin)
         self.profiles = ProfileBook(plugin, self.subjects, self.affinity)
+        # 2026-12-14 生活记忆：每 30 秒从生活插件拉一次手札（扫到才跑）
+        self.life = LifeMemorySync(plugin)
         self._buffers: dict[str, list[dict[str, Any]]] = defaultdict(list)
         self._last_activity: dict[str, float] = {}
         self._extracting: set[str] = set()
@@ -105,6 +108,10 @@ class MemoryService:
         while not self._stopped:
             try:
                 await self._sweep()
+                try:
+                    await self.life.poll()
+                except Exception as exc:
+                    logger.debug(f"[congling] 生活记忆轮询异常: {exc_brief(exc)}")
                 await self._refresh_subject_diagnostics()
                 try:
                     await self.store.kv_set("memory:tick", await self._tick_snapshot())
@@ -375,7 +382,18 @@ class MemoryService:
                     injected=inject_profile,
                 )
 
-        if not hits and not extras:
+        # 2026-12-14 生活记忆：开关打开才挂（望山定的：做成开关，用户自己选）
+        life_block = ""
+        try:
+            if self.config.bool("memory.life_note_inject", False):
+                _,chosen,_,_=await self.plugin.context.persona_manager.resolve_selected_persona(
+                    umo=event.unified_msg_origin,conversation_persona_id=getattr(getattr(req,'conversation',None),'persona_id',None),
+                    platform_name=event.get_platform_name())
+                if chosen and chosen.get('name'):
+                    life_block = await self.life.prompt_block(query,chosen['name'])
+        except Exception as exc:
+            logger.debug(f"[congling] 生活记忆注入失败: {exc!r}")
+        if not hits and not extras and not life_block:
             return
 
         # 预算裁剪：记忆最多占一定比例
@@ -392,7 +410,7 @@ class MemoryService:
         time_of = {f"hit:{hit.atom_id}": int(hit.created_at or 0) for hit in hits}
         kept.sort(key=lambda item: time_of.get(item.name, 0))
         body = "\n".join(item.text for item in kept)
-        content = "\n".join(part for part in [*extras, body] if part).strip()
+        content = "\n".join(part for part in [*extras, life_block, body] if part).strip()
         if not content:
             return
         # 动态内容一律走 extra_user_content_parts，绝不碰 system_prompt：

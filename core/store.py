@@ -315,6 +315,33 @@ _SCHEMA = [
     )
     """,
     "CREATE INDEX IF NOT EXISTS idx_section_order ON mem_profile_section(persona_id, enabled, sort_order)",
+    # ---- 1.4.8 生活记忆（从生活插件同步过来的手札）----
+    # 独立一张表，不进 mem_atom：生活手札是整篇叙述，不是"原子事实"，
+    # 也不该被遗忘 / 衰减 / 主体合并那套机制动。撤权（生活里归档）只置 withdrawn，不删行。
+    """
+    CREATE TABLE IF NOT EXISTS life_note(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        persona_id   TEXT NOT NULL,
+        ref          TEXT NOT NULL,
+        record_id    TEXT NOT NULL DEFAULT '',
+        revision     INTEGER DEFAULT 0,
+        day_key      TEXT NOT NULL DEFAULT '',
+        level        TEXT DEFAULT 'note',
+        text         TEXT NOT NULL DEFAULT '',
+        unfinished   TEXT DEFAULT '',
+        written_at   INTEGER DEFAULT 0,
+        importance   INTEGER,
+        tool         TEXT DEFAULT '',
+        topic        TEXT DEFAULT '',
+        topic_name   TEXT DEFAULT '',
+        text_hash    TEXT DEFAULT '',
+        synced_at    INTEGER DEFAULT 0,
+        status       TEXT DEFAULT 'active',
+        UNIQUE(persona_id, ref)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_life_note_day ON life_note(persona_id, day_key)",
+    "CREATE INDEX IF NOT EXISTS idx_life_note_status ON life_note(persona_id, status)",
 ]
 
 
@@ -438,6 +465,12 @@ class Store:
             self._backfill_levels()
         self._migrate_refs(current)
         self._migrate_events()
+        note_columns={r[1] for r in self._conn.execute('PRAGMA table_info(life_note)')}
+        for column,ddl in [('author',"TEXT DEFAULT ''"),('edited_by',"TEXT DEFAULT ''"),('occurred_at','INTEGER DEFAULT 0'),('life_id',"TEXT DEFAULT ''")]:
+            if column not in note_columns:
+                self._conn.execute(f'ALTER TABLE life_note ADD COLUMN {column} {ddl}')
+        if 'life_refs' not in {row[1] for row in self._conn.execute('PRAGMA table_info(mem_diary)')}:
+            self._conn.execute("ALTER TABLE mem_diary ADD COLUMN life_refs TEXT NOT NULL DEFAULT '[]'")
         self._migrate_dream_plans()
         self._migrate_image_kinds()
         self._conn.commit()

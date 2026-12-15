@@ -21,6 +21,7 @@ from astrbot.api import logger
 
 #: 对端键 → 识别用的名字片段（模块名 / 插件名都会比对）
 PEERS: dict[str, tuple[str, ...]] = {
+    "life": ("astrbot_plugin_life",),
     "fish": ("astrbot_plugin_fish_heart", "fish_heart", "鱼的心"),
 }
 
@@ -95,24 +96,17 @@ class Peer:
         except Exception as exc:
             logger.debug(f"[congling] peer 扫描失败: {exc!r}")
             return found
-        for meta in stars:
-            if not bool(getattr(meta, "activated", True)):
+        for key, names in PEERS.items():
+            matches = [m for m in stars if getattr(m, 'activated', None) is True
+                       and getattr(m, 'name', None) == names[0]]
+            if len(matches) != 1:
                 continue
-            names = (
-                str(getattr(meta, "name", "") or ""),
-                str(getattr(meta, "root_dir_name", "") or ""),
-            )
-            for key, needles in PEERS.items():
-                if any(n and n in name for name in names for n in needles):
-                    found[key] = {
-                        "name": names[0],
-                        "dir": names[1],
-                        # 版本要从 metadata 上取——插件实例的 config 里没有 version 字段，
-                        # 用 getattr(config, "version") 永远是空，面板上就显示成 "v?"
-                        "version": str(getattr(meta, "version", "") or ""),
-                        "instance": getattr(meta, "star_cls", None),
-                        "config": getattr(meta, "config", None),
-                    }
+            meta = matches[0]
+            inst = getattr(meta, 'star_cls', None)
+            if inst is not None and not isinstance(inst, type):
+                found[key] = dict(name=meta.name, dir=getattr(meta, 'root_dir_name', ''),
+                                  version=getattr(meta, 'version', ''), instance=inst,
+                                  config=getattr(meta, 'config', None))
         return found
 
     def scan(self, force: bool = False) -> dict[str, Any]:
@@ -130,23 +124,16 @@ class Peer:
         return key in self.scan()
 
     def instance(self, key: str = "fish") -> Any | None:
-        return (self.scan().get(key) or {}).get("instance")
+        return (self.scan(force=True).get(key) or {}).get("instance")
 
     # ------------------------------------------------------------ 情绪与能力
-    def emotion(self, key: str = "fish") -> dict:
-        """读对端的情绪快照。拿不到就是 {}，调用方据此放行。"""
-        inst = self.instance(key)
-        if inst is None or isinstance(inst, type):
-            return {}
-        fn = getattr(inst, "emotion_snapshot", None)
-        if not callable(fn):
-            return {}
-        try:
-            snap = fn()
-            return snap if isinstance(snap, dict) else {}
-        except Exception as exc:
-            logger.debug(f"[congling] 读对端情绪失败: {exc!r}")
-            return {}
+    def emotion(self, key: str = 'fish') -> dict:
+        # 旧同步调用没有宿主人格证明，禁止隐式读取当前心境。
+        return {}
+
+    async def emotion_for(self, pid):
+        from .peer_read11 import read_fish
+        return await read_fish(self.plugin.context, pid)
 
     def capabilities(self, key: str = "fish", ttl: float = 2.0) -> dict:
         """读对端只读能力门牌（如 fish_heart_capabilities）。拿不到返回 {}。
@@ -155,8 +142,6 @@ class Peer:
         而对端这个方法每次都要读一遍配置。2 秒对「开开关 → 生效」的体验没有影响。
         """
         now = time.time()
-        if self._caps and (now - self._caps_stamp) < ttl:
-            return self._caps
         inst = self.instance(key)
         if inst is None or isinstance(inst, type):
             return {}

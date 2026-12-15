@@ -437,6 +437,8 @@ class Proactive:
         if not session_id:
             return {"ok": False, "error": "没有会话号"}
         async with self._lock:
+            if getattr(self.plugin, 'hub', None) and self.plugin.hub.active(self._umo_of(row)):
+                return {'ok':False, 'error':'统合窗口禁止主动找人'}
             text = await self.compose(row, reason=reason)
             if not text:
                 return {"ok": False, "error": "这次没生成出来"}
@@ -465,6 +467,8 @@ class Proactive:
                 ok = False
                 for attempt in range(2):
                     try:
+                        if getattr(self.plugin, 'hub', None) and self.plugin.hub.active(umo):
+                            return {'ok': False, 'error': '统合窗口禁止主动发送'}
                         response = await context.send_message(umo, MessageChain([Plain(text=part)]))
                         # 框架的正常 void 返回仍兼容；明确 False/失败响应不能当成功。
                         if response is False or (isinstance(response, dict) and (
@@ -802,6 +806,8 @@ class Proactive:
 
         这样她主动说的话和回你的话才会是同一个风格（都不带句末句号、都不带 emoji）。
         """
+        if getattr(self.plugin, 'hub', None) and self.plugin.hub.active(umo):
+            return {'ok':False, 'error':'统合窗口禁止主动代发'}
         body = (text or "").strip()
         if not body:
             return {"ok": False, "error": "空内容"}
@@ -845,6 +851,8 @@ class Proactive:
             ok = False
             for attempt in range(2):
                 try:
+                    if getattr(self.plugin, 'hub', None) and self.plugin.hub.active(umo):
+                        return {'ok': False, 'error': '统合窗口禁止主动发送'}
                     response = await context.send_message(umo, MessageChain([Plain(text=part)]))
                     if response is False or (
                         isinstance(response, dict)

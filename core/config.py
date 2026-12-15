@@ -203,6 +203,7 @@ DEFAULTS: dict[str, dict[str, Any]] = {
     "night": {
         "enabled": False,
         "allow_sleep": True,
+        "close_sleep_only_in_window": True,
         "noon_fatigue": "13:00-14:30",
         "night_fatigue": "23:30-07:00",
         "energy_max": 100,

@@ -49,6 +49,13 @@ const navButtons = ["overview", "persona", "behavior", "memory", "tools", "qq", 
 });
 
 globalThis.window = globalThis;
+// app.js 的 initTooltip 会往 window 上挂 scroll / resize 监听。
+// node 里 globalThis 没有 addEventListener，补一个空实现，否则整个模块加载就断了。
+globalThis.addEventListener = () => {};
+// guardViewHtml 要读 Element.prototype 上的 innerHTML 描述符；没有就它自己 return，
+// 但「Element 未定义」是 ReferenceError，会直接打断模块加载，所以给个空壳。
+globalThis.Element = { prototype: {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
 globalThis.document = {
   getElementById: byId,
   querySelectorAll: (sel) => (sel === ".nav-item" ? navButtons : []),
@@ -60,6 +67,9 @@ globalThis.document = {
   },
   addEventListener() {},
 };
+// isNightUI() 读 document.documentElement.dataset.ui —— stub 里以前没有它，
+// 每个页面一进来就抛错、全部渲染成「出错了」（测试一直红）。
+globalThis.document.documentElement = { dataset: { ui: "night" } };
 
 const views = {};
 globalThis.AstrBotPluginPage = {
@@ -115,12 +125,17 @@ async function main() {
   for (const [name, item] of Object.entries(summary)) {
     if (item.empty) problems.push(`${name} 页渲染为空`);
   }
-  if (summary.behavior.cards < 3) problems.push("行为页应有 3 个配置卡（拟人/风格/感知）");
+  // 2026-12-15：行为页从「三张配置卡上下滑」改成三级目录（板块 → 小节 → 条目）
+  if (!results.behavior.includes("bh-tree")) problems.push("行为页没有三级目录（bh-tree）");
+  if ((results.behavior.match(/data-bh-sec=/g) || []).length < 3)
+    problems.push("行为页应有 3 个板块（什么情况下回 / 输出风格 / 看得懂什么）");
+  if (!results.behavior.includes("data-bh-sub=")) problems.push("行为页没有二级小节");
+  if (!results.behavior.includes('data-path="humanize.reply_threshold"'))
+    problems.push("行为页三级条目里没有控件（data-path）");
   if (summary.memory.cards < 1) problems.push("记忆页缺少记忆配置卡");
   if (summary.tools.cards < 1) problems.push("工具页缺少工具配置卡");
   if (summary.qq.cards < 1) problems.push("QQ 页缺少扩展配置卡");
   if (summary.system.cards < 3) problems.push("系统页应有 3 个配置卡（范围/共存/调试）");
-  if (!results.behavior.includes("高级设置")) problems.push("行为页没有高级折叠，说明核心项可能过多");
   if (summary.persona.rows > 6) problems.push("人格页核心项过多，不够简洁");
   if (results.overview.includes("模型能力")) problems.push("概览页还在显示模型能力块");
   if (!results.system.includes("MiniMax 多模态工具")) problems.push("系统页没有 mmx 工具状态");

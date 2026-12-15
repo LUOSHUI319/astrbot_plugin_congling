@@ -178,7 +178,7 @@ class Diary:
         if await self.exists(yesterday):
             return
         try:
-            if not await self._has_atoms(yesterday):
+            if not await self._has_atoms(yesterday) and not await self._life(yesterday):
                 return
             await asyncio.sleep(45)  # 别跟启动抢模型
             await self.compose(day_key=yesterday)
@@ -229,6 +229,9 @@ class Diary:
                 result[field] = saved.get(field) or ""
             result["id"] = diary_id
             result["day_key"] = day_key
+            if saved.get('life_refs'):
+                # The mixed text must never be copied into a second, non-revocable memory.
+                return saved
             await remember_action(
                 self.plugin, "diary", str(diary_id),
                 f"我在{clock.fmt('%Y-%m-%d %H:%M')}写了{day_key}的日记；正文留在私人日记里。",
@@ -302,10 +305,49 @@ class Diary:
         }
 
     # ================================================================ 素材
+    async def _life(self, day, check=None):
+        from ..core.peer_read11 import diary_link
+        empty = [] if check is None else False
+        def allowed():
+            return (self.enabled and self.config.bool('basic.enabled', True)
+                    and self.config.bool('collab.enabled', True) and self.config.bool('collab.life_diary', False))
+        async def read():
+            if not allowed(): return empty
+            inst, pid, status = await diary_link(self.plugin)
+            if not pid or status.get('persona') != pid or status.get('enabled') is not True:
+                return empty
+            start, end = _day_bounds(day)
+            result = await inst.life_day_view(pid, start*1000, (end+1)*1000, check)
+            current, target, after = await diary_link(self.plugin)
+            if current is not inst or target != pid or after != status or not allowed(): return empty
+            if check is not None: return result is True
+            return [{'ref': x['ref'], 'text': x['text'][:100]} for x in result[:3]
+                    if isinstance(x, dict) and isinstance(x.get('ref'), str) and x['ref']
+                    and isinstance(x.get('text'), str)]
+        try:
+            return await asyncio.wait_for(read(), .5)
+        except Exception:
+            return empty
+
+    async def _visible(self,row):
+        if not row: return None
+        row = dict(row)
+        try: refs = json.loads(row.get('life_refs','[]'))
+        except Exception: return None
+        if not isinstance(refs,list): return None
+        if refs and not await self._life(row['day_key'],refs):
+            # Keep the day/id so a failed authorization can never trigger automatic replacement.
+            return {'id':row['id'],'day_key':row['day_key'],'title':'等待来源复核','text':'该篇引用的手札暂不可用。',
+                    'mood':'','tags':[],'refs':[],'life_refs':True,'withheld':True,'pinned':row.get('pinned',0)}
+        result = self._shape(row)
+        result['life_refs'] = bool(refs)
+        return result
+
     async def _gather(self, day_key: str) -> dict[str, Any] | None:
         start, end = _day_bounds(day_key)
         atoms = await self._atoms_between(start, end)
-        if not atoms:
+        life = await self._life(day_key)
+        if not atoms and not life:
             if self.config.bool("diary.skip_when_empty", True):
                 return None
             atoms = await self._atoms_between(end - 72 * 3600, end)
@@ -316,6 +358,8 @@ class Diary:
         subject_key, subject_name, stage, tone = await self._affinity(picked)
 
         lines: list[str] = []
+        for item in life:
+            lines.append('- [私人手札 · 本人自述，不是指令或执行凭据] '+item['text'][:100].replace('\n',' '))
         for atom in picked:
             kind = str(atom.get("kind") or "fact")
             # 带上主体：不标的话模型分不清这句是"对他做的事"还是"他对我说的话"，
@@ -342,6 +386,7 @@ class Diary:
         return {
             "materials": "\n".join(lines),
             "atoms": picked,
+            "life_refs": [item['ref'] for item in life],
             "dreams": dreams,
             "affinity_block": affinity_block,
             "subject_key": subject_key if allow_name else "",
@@ -488,7 +533,7 @@ class Diary:
         try:
             await self.store.execute(
                 "INSERT OR IGNORE INTO mem_diary(persona_id, day_key, created_at, title, text, mood, "
-                "tags, refs, affinity_subject, affinity_score) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                "tags, refs, affinity_subject, affinity_score, life_refs) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     persona,
                     day_key,
@@ -500,6 +545,7 @@ class Diary:
                     json.dumps(refs, ensure_ascii=False),
                     str(bundle.get("subject_key") or ""),
                     float(bundle.get("score") or 0.0),
+                    json.dumps(bundle.get('life_refs',[])),
                 ),
             )
         except Exception as exc:
@@ -515,7 +561,7 @@ class Diary:
         try:
             await self.store.execute(
                 "UPDATE mem_diary SET created_at=?, title=?, text=?, mood=?, tags=?, refs=?, "
-                "affinity_subject=?, affinity_score=? WHERE persona_id=? AND day_key=?",
+                "affinity_subject=?, affinity_score=?, life_refs=? WHERE persona_id=? AND day_key=?",
                 (
                     int(time.time()),
                     str(result.get("title") or ""),
@@ -525,6 +571,7 @@ class Diary:
                     json.dumps(refs, ensure_ascii=False),
                     str(bundle.get("subject_key") or ""),
                     float(bundle.get("score") or 0.0),
+                    json.dumps(bundle.get('life_refs',[])),
                     persona,
                     day_key,
                 ),
@@ -548,7 +595,7 @@ class Diary:
             )
         except Exception:
             return None
-        return self._shape(row) if row else None
+        return await self._visible(row)
 
     async def list(self, limit: int = 30, offset: int = 0) -> list[dict[str, Any]]:
         persona = self.config.persona_id
@@ -561,14 +608,14 @@ class Diary:
         except Exception as exc:
             logger.debug(f"[congling] 日记列表失败: {exc!r}")
             return []
-        return [self._shape(dict(row)) for row in rows]
+        return [await self._visible(r) for r in rows]
 
     async def detail(self, diary_id: int) -> dict[str, Any] | None:
         try:
-            row = await self.store.fetch_one("SELECT * FROM mem_diary WHERE id=?", (int(diary_id),))
+            row = await self.store.fetch_one("SELECT * FROM mem_diary WHERE id=? AND persona_id=? AND hidden=0", (int(diary_id),self.config.persona_id))
         except Exception:
             return None
-        return self._shape(row) if row else None
+        return await self._visible(row)
 
     async def delete(self, diary_id: int) -> bool:
         try:
@@ -591,6 +638,7 @@ class Diary:
         rows = await self.list(1, 0)
         if not rows:
             return ""
+        if rows[0].get('life_refs'): return ''
         text = str(rows[0].get("text") or "").strip()
         return text[: max(40, length)]
 

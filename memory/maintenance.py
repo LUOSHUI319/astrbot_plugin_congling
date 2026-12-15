@@ -84,6 +84,13 @@ class Maintenance:
         curve = ForgettingCurve(self.plugin)
         now = int(time.time())
 
+        # 记忆保护：整体不衰减、不归档、不遗忘。
+        # 特意不写「今天已衰减」的日标记——开关关掉当天就能立刻接着算，
+        # 不用等第二天，也不会因为保护期间空转就把标记占掉。
+        if curve.protected:
+            logger.debug("[congling] 记忆保护开启，跳过衰减")
+            return 0
+
         # 业务日幂等：同一天被触发两次（重启、多实例、定时器抖动）会把衰减系数乘两次。
         # 用「人设 + 业务日 + phase」做标记，成功跑完才写，失败不落标。
         day_key = clock.fmt("%Y-%m-%d", now)

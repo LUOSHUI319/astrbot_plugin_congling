@@ -178,6 +178,53 @@
           }
         }
       },
+      "debounce": {
+        "description": "消息防抖（多条合并）",
+        "hint": "一条消息到了不立刻开想，先抽一个等待窗口（min~max 秒）。窗口里再来消息就并成一批，窗口结束一次性交给模型。计时开窗即定，不因新消息重置；开了之后「延时回复」的额外等待自动让位",
+        "type": "object",
+        "items": {
+          "enabled": {
+            "description": "启用消息防抖",
+            "hint": "默认关闭。开了之后，触发消息会先等 min~max 秒再开始思考（这段时间里来的消息并进同一批）",
+            "type": "bool",
+            "default": false
+          },
+          "min_seconds": {
+            "description": "最短窗口（秒）",
+            "type": "float",
+            "default": 3.0
+          },
+          "max_seconds": {
+            "description": "最长窗口（秒）",
+            "hint": "每次开窗在 min~max 之间随机抽一个数，抽完就定死，新消息不会重置它",
+            "type": "float",
+            "default": 12.0
+          },
+          "probability": {
+            "description": "触发概率",
+            "hint": "0~1，1 表示每条触发消息都先等窗口",
+            "type": "float",
+            "default": 1.0
+          },
+          "apply_private": {
+            "description": "私聊生效",
+            "type": "bool",
+            "default": true
+          },
+          "apply_group": {
+            "description": "群聊生效",
+            "hint": "只对 @ 机器人 / 带唤醒前缀的消息开窗，群里闲聊不参与",
+            "type": "bool",
+            "default": true
+          },
+          "max_messages": {
+            "description": "最多合并几条",
+            "hint": "窗口里攒到这么多条就提前放行，防止刷屏把窗口拖到最长",
+            "type": "int",
+            "default": 6
+          }
+        }
+      },
       "bubble_delay_factor": {
         "description": "逐条延迟系数（秒/字）",
         "hint": "实际延迟 = 0.6 + 系数 * 本条字数",
@@ -400,6 +447,23 @@
         "type": "int",
         "default": 5
       },
+      "life_note_inject": {
+        "description": "生活记忆参与对话召回",
+        "hint": "开了才把「生活里的记忆」（从生活插件同步过来的手札）参与每轮召回并注入提示词。默认关，由望山自己在面板里决定。",
+        "type": "bool",
+        "default": false
+      },
+      "life_note_weight": {
+        "description": "生活记忆一路的权重",
+        "hint": "和其它几路一起做 RRF 融合时的权重。0 等于不带它。",
+        "type": "float",
+        "default": 0.6
+      },
+      "life_note_top_k": {
+        "description": "一次最多带几条生活记忆",
+        "type": "int",
+        "default": 3
+      },
       "inject_budget_ratio": {
         "description": "记忆占上下文预算比例",
         "type": "float",
@@ -516,6 +580,12 @@
             "hint": "被用到一次，强度上限和周期都会按这个系数延长，越用越牢"
           }
         }
+      },
+      "protect_all": {
+        "description": "记忆保护",
+        "type": "bool",
+        "default": false,
+        "hint": "打开后全库停止衰减：不归档、不遗忘，归档的记忆也会被全部捞回。面板「等级与遗忘」页上的按钮就是这一项，平时不用来这里改"
       },
       "affinity": {
         "description": "好感度",
@@ -1088,6 +1158,8 @@
         "type": "bool",
         "default": true
       },
+      "life_diary": {"description":"允许日记选取生活插件中逐条授权的手札，并向独处提供非混合日记的心情标签", "type":"bool", "default":false},
+      "life_memory": {"description":"同步生活插件的手札为「生活记忆」", "hint":"扫到生活方式插件在运行就 30 秒拉一次（全量）。检索由本插件的记忆管线负责；这是同步总开关，关掉不收新数据。", "type":"bool", "default":true},
       "accept_peer_send": {
         "description": "接受外部代发请求",
         "hint": "允许「鱼的心」把它的主动消息交给本插件发送，从而套用同一套守卫与分句（去 emoji、去句末句号、拆条）。关掉则它自己发，风格会和回复不一致。",
@@ -1225,6 +1297,12 @@
         "type": "bool",
         "description": "允许真正入睡",
         "hint": "关掉之后照样算精力、照样累，但永远不会睡过去，也不会拦消息。想聊天的时候关掉它。",
+        "default": true
+      },
+      "close_sleep_only_in_window": {
+        "type": "bool",
+        "description": "收线词只在睡眠时段才按睡",
+        "hint": "开着：不在上面的夜间/午间疲劳期里时，一句「晚安」只安静一小会儿，不会一睡到明早。关掉就回到老行为（任何时候说晚安都睡）。只影响收线触发，精力耗尽那条不受影响。",
         "default": true
       },
       "noon_fatigue": {

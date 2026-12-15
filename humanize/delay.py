@@ -91,11 +91,25 @@ class ReplyDelayer:
             return self.config.bool("humanize.reply_delay.apply_private", True)
         return self.config.bool("humanize.reply_delay.apply_group", False)
 
+    def _debounce_owns(self, session_kind: str) -> bool:
+        """这个会话的等待是否已被「消息防抖」接管。
+
+        防抖本来就是延迟窗口（窗口结束才开想），这里再叠一层 extra_hold
+        就等于同一份等待收两次钱。
+        """
+        if not self.config.bool("humanize.debounce.enabled", False):
+            return False
+        if session_kind == "private":
+            return self.config.bool("humanize.debounce.apply_private", True)
+        return self.config.bool("humanize.debounce.apply_group", True)
+
     def extra_hold(self, session_kind: str = "private") -> float:
         """这次要多等几秒（给 RhythmController 用，rhythm 模式下唯一入口）。"""
         if self.mode() == MODE_OFF:
             return 0.0
         if not self._session_allowed(session_kind):
+            return 0.0
+        if self._debounce_owns(session_kind):
             return 0.0
         hold = random.uniform(self._lo(), self._hi()) * self._night_scale()
         # 上限保护：思考延时最长 4.5 秒，两边加起来别超过 25 秒
@@ -104,6 +118,8 @@ class ReplyDelayer:
     def should_hold(self, session_kind: str = "private") -> bool:
         """要不要抽一次延时。概率可调，默认 100%。"""
         if self.mode() == MODE_OFF or not self._session_allowed(session_kind):
+            return False
+        if self._debounce_owns(session_kind):
             return False
         try:
             chance = self.config.float("humanize.reply_delay.probability", 1.0)

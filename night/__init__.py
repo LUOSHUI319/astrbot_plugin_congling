@@ -15,7 +15,7 @@ from astrbot.api import logger
 
 from ..core import clock
 from ..core.contracts import NIGHT_ASLEEP, NIGHT_AWAKE, NIGHT_WAKING, PerceivedMessage
-from .close import close_minutes, is_closing, match_strength, trigger_allowed
+from .close import close_minutes, is_closing, match_strength, spoken_text, trigger_allowed
 from .quiet import QuietBreaker
 from .crawl import Crawler
 from .dream import Dreamer
@@ -61,6 +61,32 @@ class NightModule:
         fish_sleep = bool(peer.fish_owns_sleep()) if peer is not None and hasattr(peer, "fish_owns_sleep") else False
         both_off = not self.config.bool("night.enabled", False) and not self.config.bool("close.enabled", True)
         return fish_sleep, both_off
+
+    def _in_sleep_hours(self) -> bool:
+        """现在在不在睡眠时段（夜间 / 午休疲劳期）。
+
+        收线词只在时段里才真把人按睡；白天说一句「晚安」不该睡到明早。
+        两种情况下恒返回 True（当这条限制不存在，走老行为）：
+          - 配置 `night.close_sleep_only_in_window` 关掉；
+          - 两个时段窗口都解析不出来（配置写坏了），别因为她从此白天夜里都不睡。
+        """
+        try:
+            if not self.config.bool("night.close_sleep_only_in_window", True):
+                return True
+            from . import energy as energy_mod
+
+            night = energy_mod.parse_window(
+                self.config.str("night.night_fatigue", energy_mod.DEFAULT_NIGHT)
+            )
+            noon = energy_mod.parse_window(
+                self.config.str("night.noon_fatigue", energy_mod.DEFAULT_NOON)
+            )
+            if night is None and noon is None:
+                return True
+            return bool(energy_mod.in_fatigue(self.config))
+        except Exception as exc:
+            logger.debug(f"[congling] 睡眠时段判定失败，按老行为处理: {exc!r}")
+            return True
 
     # ================================================================ 生命周期
     async def start(self) -> None:
@@ -129,9 +155,22 @@ class NightModule:
                 )
                 return result
 
-        # 醒着的时候判断这句话是不是在收线
-        if not self.state.state.is_asleep() and self.config.bool("close.enabled", True):
-            closing, strength, word = is_closing(msg.text, self.config)
+        # 醒着的时候判断这句话是不是在收线。
+        #
+        # 三个坑都在这一行上：
+        # 1) 喂进去的必须是「本人打出来的字」（spoken_text），不是 msg.text——
+        #    后者把引用原文、转发展开的整段记录都拼进去了，她之前说过的那句
+        #    「晚安」被引用一次，就够再触发一遍；
+        # 2) 刚被这条消息叫醒（waking）时先不判：睡前去睡觉的那句话还在，
+        #    叫醒她的这条又恰好含收线词时，会当场又躺回去，表现是刚醒就睡；
+        # 3) 真睡着的时候不用判（上面那个 is_asleep 已经拦住）。
+        waking_now = bool(result.get("waking") or result.get("wake"))
+        if (
+            not waking_now
+            and not self.state.state.is_asleep()
+            and self.config.bool("close.enabled", True)
+        ):
+            closing, strength, word = is_closing(spoken_text(msg), self.config)
             if closing and strength in ("strong", "medium"):
                 allowed, who = self._close_allowed(msg)
                 if not allowed:
@@ -149,8 +188,11 @@ class NightModule:
                         self.config.bool("night.allow_sleep", True)
                         and self.config.bool("night.enabled", False)
                     )
-                    if sleeping_enabled:
-                        # 真睡开着：维持老行为，回完这句就躺下
+                    # 非睡眠期不睡：白天（不在夜间/午休时段里）被一句「晚安」按下去，
+                    # 那是要一路睡到明天早上的起床点 —— 一句话把一整天聊没了。
+                    in_sleep_hours = self._in_sleep_hours()
+                    if sleeping_enabled and in_sleep_hours:
+                        # 真睡开着、现在也在睡眠时段：维持老行为，回完这句就躺下
                         self.pending_sleep = {
                             "kind": kind,
                             "reason": "talk",
@@ -162,15 +204,23 @@ class NightModule:
                         result["closing"] = True
                         result["hint"] = f"对方收线（{word}），回完这句就睡"
                     else:
-                        # 不睡，只安静。强档词安静到下次起床点，其余按分钟数。
-                        minutes = close_minutes(self.config, strength, word)
+                        # 不睡，只安静。要么真睡开关关着，要么现在不在睡眠时段。
+                        if strength == "strong" and not in_sleep_hours:
+                            # 强档本来是「安静到下一次起床点」；非睡眠期没有「起床点」
+                            # 可言，照那么算会一路安静到明早八点。这里改按「拜拜」那档
+                            # 的分钟数走，安静一会儿就恢复接话。
+                            minutes = max(1, self.config.int("close.bye_mute_minutes", 30))
+                        else:
+                            minutes = close_minutes(self.config, strength, word)
                         until = await self.state.start_quiet(
                             minutes=minutes, kind=kind, word=word
                         )
                         result["closing"] = True
                         result["quiet_until"] = until
+                        why = "不在睡眠时段" if not in_sleep_hours else "真睡开关关着"
                         result["hint"] = (
-                            f"对方收线（{word}），安静到 {clock.fmt('%H:%M', until)}（不入睡）"
+                            f"对方收线（{word}），{why}，只安静到 "
+                            f"{clock.fmt('%H:%M', until)}（不入睡）"
                         )
 
         # 精力耗尽触发的入睡，也要给一次道别的机会
