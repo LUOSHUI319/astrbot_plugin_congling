@@ -1,5 +1,17 @@
 # 更新日志
 
+## 1.5.1 · 2026-12-28
+
+> **修订：全量记忆备份挪回本插件自己的数据目录。**
+> 审核意见：`memory_backup_dir()` 把全量记忆备份写到 `plugin_data/congling/backups`，
+> 那是插件数据目录以外，不好迁移也不好审计。现在改成 `data_dir()/backups`
+> （`plugin_data/astrbot_plugin_congling/backups`），和头像、图库、导出放同一处。
+
+### 改动
+
+- `core/paths.py`：`memory_backup_dir()` 直接 `_sub("backups")`，不再拼 `plugin_data/congling`。
+- `tests/test_round5_p5.py`：备份目录的契约断言同步改成新路径；`metadata.yaml` 的哈希随之更新。
+
 ## 1.5.0 · 2026-12-25
 
 > **她说的话，也算数。**

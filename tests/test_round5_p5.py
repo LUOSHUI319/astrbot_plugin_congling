@@ -33,7 +33,7 @@ class Fixture(unittest.IsolatedAsyncioTestCase):
         await base.Regression.asyncSetUp(self)
         self.now = 100.0
         self.addCleanup(patch.stopall)
-        self.backups = Path(self.tmp.name) / "plugin_data" / "congling" / "backups"
+        self.backups = Path(self.tmp.name) / "plugin_data" / "astrbot_plugin_congling" / "backups"
         patch("astrbot_plugin_congling.core.paths.memory_backup_dir", return_value=self.backups).start()
         self.p.context.get_config = lambda: {"dashboard": {"username": ADMIN}}
         self.p.raw_config = {}
@@ -523,12 +523,12 @@ class Persona(Fixture):
     async def test_backup_directory_contract_and_static_guards(self):
         with patch.object(paths, "data_dir", return_value=Path("plugin_data/astrbot_plugin_congling")):
             # Fixture 替换了 memory_backup_dir；调用其原始函数见下方保存的引用。
-            self.assertEqual(MEMORY_BACKUP_DIR(), Path("plugin_data/congling/backups"))
+            self.assertEqual(MEMORY_BACKUP_DIR(), Path("plugin_data/astrbot_plugin_congling/backups"))
         self.assertEqual((ROOT / "pages/fromling/night.js").read_bytes(),
                          (ROOT / "pages/fromling/night.1029c.js").read_bytes())
         # 版本号从 1.0.1 提到 1.1.0，这里的哈希随之更新；改动元数据时同步改它
         self.assertEqual(hashlib.sha256((ROOT / "metadata.yaml").read_bytes()).hexdigest(),
-                         "79dbdd355b377cb6359d36d19594a6f3f17471c283f67b7df7ad477fb7b280a3")
+                         "6d42a254d8d7f4884ebd2892ec5b74dc0aba72303afe821d1c7754ea6ac0f2e3")
 
 
 MEMORY_BACKUP_DIR = paths.memory_backup_dir

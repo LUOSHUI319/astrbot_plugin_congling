@@ -49,15 +49,12 @@ def backup_dir() -> Path:
 
 
 def memory_backup_dir() -> Path:
-    """P5 的固定备份位置：plugin_data/congling/backups。
+    """全量记忆备份目录：本插件自己的数据目录下（plugin_data/astrbot_plugin_congling/backups）。
 
-    框架通常把本插件数据放在 plugin_data/astrbot_plugin_congling。
-    不改变现有数据库/头像路径，仅为全量清除使用约定的备份目录。
+    以前写到了 plugin_data/congling/backups —— 那是插件数据目录外面，
+    既不好迁移也不好审计，现在固定回 data_dir()/backups。
     """
-    root = data_dir()
-    if root.name == PLUGIN_NAME:
-        root = root.parent / "congling"
-    return root / "backups"
+    return _sub("backups")
 
 
 def forward_cache_dir() -> Path:
