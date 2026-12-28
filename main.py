@@ -39,7 +39,7 @@ from .humanize.delay import ReplyDelayer
 from .core.exc import exc_brief
 from .qqext.qzone_hint import MARKER as QZONE_HINT_MARKER, build_hint as build_qzone_hint
 
-PLUGIN_VERSION = "1.4.8"
+PLUGIN_VERSION = "1.5.0"
 PLUGIN_NAME = "从绫开始"
 
 # 钩子优先级（数值越小越晚执行）
@@ -982,6 +982,12 @@ class ConglingPlugin(Star):
         if not self.enabled_for(event):
             return
         if self.memory is not None:
+            try:
+                # 先把她这一轮真正发出去的话归档，再走 after_sent 的满池判定，
+                # 这样这一条能赶上本轮的抽取窗口。
+                await self.memory.note_bot_reply(event)
+            except Exception as exc:
+                logger.debug(f"[congling] 自身回复归档失败: {exc!r}")
             try:
                 await self.memory.after_sent(event)
             except Exception as exc:

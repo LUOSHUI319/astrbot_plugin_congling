@@ -1958,3 +1958,44 @@ img {
 /* 手机 · 会话统合 */
 .mh{gap:10px;max-width:100%}.mh *{box-sizing:border-box;min-width:0}.mh [hidden]{display:none}.mh .mh-row,.mh label,#mhList label{display:flex;align-items:center;gap:10px;min-height:44px}.mh .mh-row{justify-content:space-between}.mh strong{flex:1;font:600 18px/1.4 var(--m-serif)}.mh .mh-box{padding:12px 15px}.mh small{display:block;color:var(--m-ink-2);font:13px/1.55 var(--m-sans);overflow-wrap:anywhere}.mh button:not(.m-btn){font:500 14px var(--m-sans);min-height:44px;color:var(--m-accent);border:0;background:none;padding:0 5px}.mh #mhNew{background:var(--m-accent-soft);border-radius:22px;padding:0 13px}.mh select,.mh input:not([type=checkbox]){width:100%;height:44px;border-radius:10px;padding:0 10px;background:var(--m-surface-2);color:var(--m-ink);border:1px solid var(--m-line-2);font:16px var(--m-sans);margin:5px 0}.mh #mhName{flex:1;text-align:right;background:none;border:0}.mh .mh-box>.mh-row{border-bottom:1px solid var(--m-line);font-size:15px}.mh .mh-row+small{margin-top:8px}.mh input[type=checkbox]{width:20px;height:20px;flex:none;accent-color:var(--m-accent)}.mh input.mh-switch{appearance:none;width:44px;height:26px;border-radius:20px;background:var(--m-line-2);padding:3px}.mh .mh-switch:checked{background:var(--m-accent)}.mh .mh-switch:before{content:'';display:block;width:20px;height:20px;background:var(--m-ink-2);border-radius:50%}.mh .mh-switch:checked:before{transform:translateX(18px);background:var(--m-bg)}
 #mhQuery{margin-top:12px}#mhList label{padding:10px 0;border-bottom:1px solid var(--m-line)}#mhList b{font:600 14px/32px var(--m-serif);width:32px;flex:none;text-align:center;border-radius:50%;color:var(--m-accent);background:var(--m-accent-soft)}#mhList span{flex:1;overflow-wrap:anywhere}#mhList label:has(:disabled){opacity:.65}#mhDrop{color:var(--m-danger)}.mh .mh-save{position:sticky;bottom:-26px;background:var(--m-bg);padding:10px 0;box-shadow:0 20px 0 0 var(--m-bg);border-top:1px solid var(--m-line-2);z-index:2}.mh .mh-save button{flex:none}.mh button:disabled{opacity:.55}.mh-guide{padding-left:24px;line-height:1.7}.mh-guide li{margin-bottom:12px}.mh :focus-visible{outline:2px solid var(--m-accent)}
+
+/* ---- 电脑端（宽屏 + 鼠标）手动打开手机版时的兜底 ----
+   手机横屏时 .m-app 是 max-width:none 铺满的（手机横屏本来就窄），
+   但桌面浏览器一横就是 1440，铺满没法看，这里收回 720 居中。 */
+@media (orientation: landscape) and (min-width: 900px) and (pointer: fine) {
+  .m-app {
+    max-width: 720px;
+    box-shadow: 0 0 0 1px var(--m-line-2), 0 24px 70px -40px rgba(0, 0, 0, .85);
+  }
+}
+
+/* ---- 概览页「设置」入口重点标注：暖金，和主色（绿）的其它入口一眼分开 ----
+   设置里是全部分组配置项，是最常去的入口，别让它跟其它三个混在一起。
+   刻意不用 --m-accent（那是全站通用主色，四个按钮都用它等于没标注）。 */
+.m-quick > button.is-key {
+  position: relative;
+  background: var(--m-gold-soft);
+  border-color: var(--m-gold-line);
+  color: var(--m-gold);
+  font-weight: 600;
+  box-shadow: 0 0 0 1px var(--m-gold-line) inset, 0 8px 22px -16px rgba(210, 169, 104, .8);
+}
+.m-quick > button.is-key svg { stroke-width: 1.9; color: var(--m-gold); }
+.m-quick > button.is-key:active { background: var(--m-gold-soft); }
+.m-quick > button.is-key::after {
+  content: "全部配置";
+  position: absolute;
+  top: -7px;
+  right: -3px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--m-gold);
+  color: #1b1305;
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: .02em;
+  white-space: nowrap;
+  box-shadow: 0 2px 8px -2px rgba(0, 0, 0, .55);
+}
+[data-skin="day"] .m-quick > button.is-key::after { color: #fff; }

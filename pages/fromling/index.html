@@ -64,7 +64,7 @@
           <span class="brand-cn">从绫开始</span>
         </span>
         <span class="brand-en">congling</span>
-        <span class="brand-ver" title="当前版本">1.4.5</span>
+        <span class="brand-ver" title="当前版本">1.5.0</span>
       </div>
       <nav id="nav">
         <button class="nav-item is-active" data-view="overview" data-short="概览">概览</button>
@@ -102,6 +102,7 @@
           </div>
           <span id="persona-tag" class="tag mono">—</span>
           <button id="refresh" class="ghost" title="刷新">刷新</button>
+          <button id="to-mobile" class="ghost" type="button" title="切到手机端界面（电脑上也能用）">手机版</button>
         </div>
       </header>
       <div id="subtabs" class="subtabs" hidden></div>
@@ -144,5 +145,17 @@
     }
   </style>
   <a class="mobile-entry" href="./mobile.html?v=186hub" title="打开手机版界面">手机版 ›</a>
+  <script>
+    /* 桌面 → 手机：顶部「手机版」按钮。皮肤跟着一起带过去（mobile.html 首屏读 ?skin=）。
+       手机版里点「桌面面板」走 ./index.html?desk=1 回来，两边不会来回弹。 */
+    (function () {
+      var btn = document.getElementById("to-mobile");
+      if (!btn) return;
+      btn.addEventListener("click", function () {
+        var skin = document.documentElement.dataset.skin === "night" ? "night" : "day";
+        location.href = "./mobile.html?v=186hub&skin=" + skin;
+      });
+    })();
+  </script>
 </body>
 </html>

@@ -107,7 +107,8 @@ class Crawler:
             return 0
         try:
             value = await self.store.scalar(
-                "SELECT COUNT(*) FROM msg_archive WHERE session_id = ? AND ts >= ?",
+                "SELECT COUNT(*) FROM msg_archive WHERE session_id = ? AND ts >= ? "
+                "AND sender_id <> 'bot'",
                 (session_id, since),
             )
             return int(value or 0)

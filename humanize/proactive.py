@@ -321,7 +321,7 @@ class Proactive:
         try:
             last = await self.store.fetch_one(
                 "SELECT text FROM msg_archive WHERE session_id=? AND ts >= ? "
-                "ORDER BY ts DESC LIMIT 1",
+                "AND sender_id<>'bot' ORDER BY ts DESC LIMIT 1",
                 (session_id, int(time.time() - 6 * 3600)),
             )
         except Exception as exc:

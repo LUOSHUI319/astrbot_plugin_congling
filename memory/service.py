@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import re
 import time
 from collections import defaultdict
@@ -41,6 +42,19 @@ from ..core.exc import exc_brief
 
 MARKER = "<!--congling:memory-->"
 MAX_BUFFER_TURNS = 60
+
+
+def _is_bot_row(row: dict[str, Any]) -> bool:
+    """这条归档行是不是她自己说的。判定只看 sender_id，不看名字。"""
+    sid = str((row or {}).get("sender_id") or "")
+    return sid in {"bot", "__self__"} or sid.startswith("bot:")
+
+
+def _strip_quote(text: str) -> str:
+    """判问句时只看正文：群里「[引用 某人：……？……」+ 我的回答」里引用的问号不算。
+    真实案例：望山引用她上一句「适配什么？」再补一个「视频」，整行带着问号，
+    不剥掉前缀会把这条证据连坐判成问句。"""
+    return re.sub(r"^\[引用[^\]]*\]\s*", "", str(text or "")).strip()
 
 
 class MemoryService:
@@ -138,7 +152,9 @@ class MemoryService:
             batch, idle, min_turns = 20, 120, 4
         try:
             rows = await self.store.fetch_all(
-                "SELECT m.session_id AS sid, COUNT(*) AS cnt, MAX(m.ts) AS last_ts "
+                "SELECT m.session_id AS sid, "
+                "SUM(CASE WHEN m.sender_id IN ('bot','__self__') OR m.sender_id LIKE 'bot:%' "
+                "THEN 0 ELSE 1 END) AS cnt, MAX(m.ts) AS last_ts "
                 "FROM msg_archive m "
                 "WHERE m.id > COALESCE((SELECT c.last_msg_row FROM inject_cursor c "
                 "WHERE c.persona_id=? AND c.session_id = m.session_id), 0) "
@@ -431,6 +447,70 @@ class MemoryService:
         except Exception:
             pass
 
+    # ================================================================ 归档
+    @memory_work
+    async def note_bot_reply(self, event: Any) -> None:
+        """把这一轮真正发出去的话，以 sender_id='bot' 记进 msg_archive。
+
+        以前 msg_archive 只有入站消息（外加主动消息），所以她说过什么永远进不了
+        抽取池 —— 记忆里只有别人，没有她自己。这里只补一行记录：不推水位、
+        不触发抽取，下一轮 _pending_rows 自然把它带进 turns。
+
+        取的是 result.chain 里的 Plain（compose.decorate 之后这里保留的是 guard
+        清理过的整段原文；分句在 rhythm 里，不影响归档）。
+        """
+        if getattr(event, "_cl_bot_archived", False):
+            return
+        try:
+            result = event.get_result()
+        except Exception:
+            result = None
+        chain = list(getattr(result, "chain", None) or [])
+        if not chain:
+            return
+        try:
+            from astrbot.api.message_components import Plain
+        except Exception:
+            return
+        text = "".join(str(getattr(c, "text", "") or "") for c in chain
+                       if isinstance(c, Plain)).strip()
+        if not text:
+            # _dedupe 判重后被 chain.clear() 的那种：实际没发出去，不记
+            return
+        session_id, kind, _sender = self._session_of(event)
+        if not session_id:
+            return
+        try:
+            name = await narrator_name(self.plugin)
+        except Exception:
+            name = ""
+        if not name or name in ("AstrBot 当前人格", "当前人格"):
+            name = self.config.str("persona.name", "") or ""
+        platform = ""
+        try:
+            platform = str(event.get_platform_name() or "")
+        except Exception:
+            platform = ""
+        umo = str(getattr(event, "unified_msg_origin", "") or "")
+        now = int(time.time())
+        # 同一会话、同一分钟、同一段话只记一行；after_message_sent 若触发多次也不会重复
+        mid = "bot:" + hashlib.sha1(
+            f"{session_id}|{now // 60}|{text}".encode("utf-8", "ignore")).hexdigest()[:20]
+        try:
+            await self.store.execute(
+                "INSERT INTO msg_archive(msg_id, session_id, session_kind, sender_id, sender_name, ts, text, "
+                "blocks_json, expanded, forward_id, umo, platform) "
+                "SELECT ?,?,?,?,?,?,?,?,?,?,?,? "
+                "WHERE NOT EXISTS(SELECT 1 FROM msg_archive WHERE msg_id=? AND session_id=?)",
+                (mid, session_id, kind, "bot", name, now, text, "[]", 0, None, umo, platform, mid, session_id),
+            )
+            try:
+                setattr(event, "_cl_bot_archived", True)
+            except Exception:
+                pass
+        except Exception as exc:
+            logger.debug(f"[congling] 自身回复归档失败: {exc_brief(exc)}")
+
     # ================================================================ 观察
     @memory_work
     async def observe_response(self, event: Any, resp: Any) -> None:
@@ -473,7 +553,7 @@ class MemoryService:
         try:
             batch_size = max(4, self.config.int("memory.batch_extract_size", 20))
             pending = await self._pending_rows(session_id)
-            if len(pending) >= batch_size:
+            if len([r for r in pending if not _is_bot_row(r)]) >= batch_size:
                 await self._extract_session(session_id)
         except Exception as exc:
             logger.debug(f"[congling] 满池判定失败: {exc!r}")
@@ -662,18 +742,25 @@ class MemoryService:
                 hint = str(draft.subject or "").strip()
                 evidence = [by_idx.get(str(token).lstrip("#").strip())
                             for token in draft.evidence_msg_ids]
+                # 只按「这一行本身有没有内容 / 是不是问句假设」做通行判定，
+                # 不再因为 evidence 里出现 bot 行就整条否掉 —— 她要能记住自己说过的话。
                 if not evidence or any(r is None or not r.get("sender_id") or
-                                       str(r.get("sender_id")) in {"bot", "__self__"} or
-                                       str(r.get("sender_id")).startswith("bot:") or
                                        not str(r.get("text") or "").strip() or
-                                       re.search(r"[？?]|[吗么呢][。！!]*$|^(如果|假如|听说|据说|要是)", str(r.get("text") or ""))
+                                       re.search(r"[？?]|[吗么呢][。！!]*$|^(如果|假如|听说|据说|要是)",
+                                                 _strip_quote(str(r.get("text") or "")))
                                        for r in evidence):
                     continue
+                # 证据分两类：人类说的 / 她自己说的。
+                # 人类的行才是「关于别人」的证据；她的行只能证明「她说过什么」。
+                human_ev = [r for r in evidence if not _is_bot_row(r)]
+                bot_ev = [r for r in evidence if _is_bot_row(r)]
                 speakers = {str(r["sender_id"]): str(r.get("sender_name") or r["sender_id"])
-                            for r in evidence}
+                            for r in human_ev}
                 if hint == SELF_SUBJECT:
-                    # 人类的「我」不能成为 bot 的经历；须有明确点名的陈述。
-                    if not all(bot_name in str(r.get("text") or "") for r in evidence):
+                    # 自己说过的话（bot 行）是自身记忆的第一手依据；
+                    # 人类陈述只有在明确点名她时才算，人类的「我」永不算她的经历。
+                    if not bot_ev and not (human_ev and all(
+                            bot_name in str(r.get("text") or "") for r in human_ev)):
                         continue
                     key = SELF_SUBJECT
                     if draft.text.startswith(bot_name):
@@ -702,13 +789,38 @@ class MemoryService:
                         if draft.text.startswith(generic):
                             draft.text = name + draft.text[len(generic):]
                             break
+                # 口吻统一：不管这条记在谁头上，text 里指机器人的都写「我」。
+                # 模型常按 PROMPT 里的名字写成「望山让洛水…」，那是第三人称转述，
+                # 读起来不像她自己的记忆，这里兜底改回第一人称。
+                # 人格显示名可能带括注（「洛水（群友共养…）」），短名也一并替换。
+                self_names_now = {bot_name} if bot_name else set()
+                if bot_name:
+                    short = bot_name.split("（")[0].split("(")[0].strip()
+                    if short:
+                        self_names_now.add(short)
+                for token in sorted(self_names_now, key=len, reverse=True):
+                    if token and token in draft.text:
+                        draft.text = draft.text.replace(token, "我")
                 # 硬门槛过滤明显无依据/肯否颠倒的草稿。语义细节仍由严格抽取提示约束。
                 claim = draft.text
-                supports = [sentence.strip() for r in evidence
-                            for sentence in re.split(r"[。！!；;\n]", str(r["text"])) if sentence.strip()]
                 if key == SELF_SUBJECT:
-                    supports = [s for s in supports if s.startswith(bot_name)
-                                and not re.match(re.escape(bot_name) + r"[，,:：\s]+我", s)]
+                    # 她的发言本身就是第一人称自述 -> 整句可作依据；
+                    # 人类发言只有明确点名她、且不是「洛水，我…」时才作数（与改前一致）。
+                    pool = bot_ev or human_ev
+                    supports = [sentence.strip() for r in pool
+                                for sentence in re.split(r"[。！!；;\n]", str(r["text"])) if sentence.strip()]
+                    if not bot_ev:
+                        supports = [s for s in supports if s.startswith(bot_name)
+                                    and not re.match(re.escape(bot_name) + r"[，,:：\s]+我", s)]
+                else:
+                    # 主体（是谁）只从人类的话里认；她的发言不参与主体判定。
+                    # 但「我答应了…」这类互动总结本来就是把双方的话合起来说的，
+                    # 所以她的句子也进 supports，只作互动上下文。
+                    supports = [sentence.strip() for r in human_ev
+                                for sentence in re.split(r"[。！!；;\n]", str(r["text"])) if sentence.strip()]
+                    if bot_ev:
+                        supports += [sentence.strip() for r in bot_ev
+                                     for sentence in re.split(r"[。！!；;\n]", str(r["text"])) if sentence.strip()]
                 for person in {bot_name, hint, *speakers.values(), *speakers,
                                name if key != SELF_SUBJECT else bot_name,
                                *(aliases if key != SELF_SUBJECT else [])}:
@@ -717,14 +829,28 @@ class MemoryService:
                         supports = [s.replace(person, "") for s in supports]
                 ignored = set("我你他她它的是了在和与说今天昨明很还就也啊呢吗年月日时分")
                 content = {c for c in claim if c.isalnum() and c not in ignored}
-                if not content or not any(
-                    len(content & set(s)) >= max(1, (len(content) * 3 + 3) // 4)
-                    and any(c in claim for c in "不没未无") == any(c in s for c in "不没未无")
-                    for s in supports
-                ):
+                if not content:
+                    continue
+                need = max(1, (len(content) * 3 + 3) // 4)
+                deny = any(c in claim for c in "不没未无")
+                ok_support = any(len(content & set(s)) >= need
+                                 and any(c in s for c in "不没未无") == deny
+                                 for s in supports)
+                if not ok_support and bot_ev:
+                    # 互动 / 自述是从双方几句话里总结出来的，单句常常凑不到 75%
+                    # （「下载」「答应」原文里没有）。含她自己的发言时改用
+                    # 「并集覆盖 >= 60% + 肯否一致」放行，仍然要有字面依据。
+                    merged = "".join(supports)
+                    ok_support = (len(content & set(merged)) >= max(1, (len(content) * 6 + 9) // 10)
+                                  and any(c in merged for c in "不没未无") == deny)
+                if not ok_support:
                     continue
                 draft.subject_key = key
-                draft.evidence_msg_ids = [str(r.get("msg_id") or "") for r in evidence if r.get("msg_id")]
+                # 只保留支持主体的那一类证据的 msg_id：
+                # __self__ 用 bot 行的，别人用人类行的（避免 actor_ref 混成空）。
+                draft.evidence_msg_ids = [str(r.get("msg_id") or "")
+                                          for r in (bot_ev if key == SELF_SUBJECT else human_ev)
+                                          if r.get("msg_id")]
                 stage = await self.affinity.stage(key) if key != SELF_SUBJECT else None
                 level, reason, tags = self.grades.judge_one(draft, stage=stage)
                 draft.level = level

@@ -1,7 +1,9 @@
 """记忆抽取：把一段聊天压成几条能长期用的事实。
 
 三条铁律：
-1. 只从**用户说的话**里抽事实，模型自己的回复不作为事实来源（防自我强化）；
+1. 人类说的话是「关于人类的事实」的唯一来源；机器人自己说的话只能证明「她说过什么」
+   （表态、偏好、承诺、决定），不能证明她做过什么（做过的由 event_ledger 记），
+   更不能反过来当别人的事实依据；
 2. 一条记忆必须能独立读懂——带主语、带具体指代，不能是「他昨天说的那个」；
 3. 宁少勿滥。抽 3 条准的，胜过抽 10 条半对半错的。
 """
@@ -39,15 +41,24 @@ PROMPT = """你在帮一个聊天机器人整理长期记忆。下面是一段�
 8. level 是这条该记多久：1 随口一句（今天好热、在吗）/ 2 细节小事 / 3 平常事实（工作、爱好、常去的地方）/ 4 在意的事（偏好、雷点、约定、重要日期）/ 5 关键（身份、承诺、创伤、关系里程碑）
 9. level_tags 从这几个里挑，可以多选：identity 身份信息、promise 约定承诺、user_stress 用户强调、taboo 禁区底线、emotion_high 情绪浓度高、routine 日常寒暄、transient 一次性时效、preference 明确喜好、milestone 关系里程碑
 10. level_reason 用一句话写依据，例如「用户说别忘了这件事」「只是随口一问天气」；不要写空话
-11. 只从 user 的明确陈述提取事实；assistant 只用于理解指代，不能作为事实证据。问句、假设、转述的不确定内容不当成事实。
-12. 机器人本人名为 {bot_name}。只有机器人本人可在 text 中称「我」，subject 固定为 __self__。
+11. user 与 assistant 的发言都可以作为记忆来源，但分工不同：
+    user 说的用于记这个人的事实；assistant 说的用于记机器人自己的表态、偏好、承诺、决定，或两人之间发生的互动。
+    assistant 说的绝不能作为「人类事实」的证据。问句、假设、转述的不确定内容不当成事实。
+12. 机器人本人名为 {bot_name}。text 里凡指机器人本人，一律写「我」，不管 subject 是谁——
+    例如「望山让我从B站扒歌」「我答应下次陪他看流星」。不要写「{bot_name}让我…」这种第三人称转述。
     人类发言中的「我」指该发言者，不是机器人；记人类事实时 text 用其明确姓名（无姓名用 ID），subject 用该人的 ID。
 13. 不用「用户/聊天对象/对方」代替已知姓名；第三人身份无法确认时宁可不抽，不根据人名创建用户。
-14. evidence 必须是支持该事实的 user 消息序号，至少一个，不能编造。不要把提问「你困吗」记成「我困了」。
+14. evidence 必须是支持该事实的消息序号，至少一个，不能编造。
+    记人类的事实 → 用该人类发言的序号；记机器人自己的话或双方互动 → 用机器人发言的序号（可以同时列出人类那条）。
+    不要把提问「你困吗」记成「我困了」。
 15. 主体必须唯一命中证据中的发言者 ID 或已确认别名；同名无法区分时不抽。
 16. 句首人称必须纠正：人类说「我今天很累」应写成「当前昵称今天很累」；
-    只有明确关于 {bot_name} 的用户陈述才可写成「我…」，不得把用户自述移到 __self__。
+    机器人一律用第一人称「我」自述（记到自己头上时 subject 固定 __self__）；
+    不得把用户自述移到 __self__。
 17. 证据必须支持 text 的具体内容、肯否与主体，不是仅仅出现相关词。尽量保留陈述原话。
+18. 「说过」不等于「做过」：assistant 说了打算、答应、想去，就只记「我曾说/我答应」，不要写成已经发生的事。
+19. 不必每段对话都产出 __self__ 条目；只有明确表态、约定、承诺、情绪浓度高的话才值得记。寒暄、附和、玩笑、复述不记。
+20. 双方互动值得单独成条，用第一人称写：「我答应下次陪他看流星」这类，subject 用对方的 ID，evidence 可同时列双方序号。
 
 聊天记录：
 {conversation}
@@ -192,7 +203,7 @@ class MemoryExtractor:
             actor = str(turn.get("actor_ref") or actor_ref(turn.get("platform"), sid,
                         persona_id=persona_id if not is_user else None))
             who = (f"user {name or sid or '身份未知'} (ID={sid}, actor_ref={actor or 'unresolved'})" if is_user
-                   else f"assistant {bot_name or actor or '身份未知'} (ID={persona_id}, actor_ref={actor or 'unresolved'}；仅上下文)")
+                   else f"assistant {bot_name or actor or '身份未知'} (ID={persona_id}, actor_ref={actor or 'unresolved'}；可作自身记忆的证据)")
             line = f"[{turn.get('idx', 0)}] {stamp} {who}: {text}"
             if lines and total + len(line) + 1 > limit:
                 break

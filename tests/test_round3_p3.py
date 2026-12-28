@@ -368,6 +368,93 @@ class Identity(Fixture):
             await self.mem._prepare_drafts(drafts, [self.row(text)])
             self.assertEqual(drafts, [])
 
+    async def test_bot_own_statement_becomes_self_memory(self):
+        rows = [self.row("我比较喜欢淡紫色，感觉很安静", sid="bot", name="洛水", mid="b1")]
+        drafts = [MemoryDraft(text="我喜欢淡紫色", subject="__self__", evidence_msg_ids=["0"])]
+        await self.mem._prepare_drafts(drafts, rows)
+        self.assertEqual(len(drafts), 1)
+        self.assertEqual(drafts[0].subject_key, "__self__")
+        self.assertEqual(drafts[0].text, "我喜欢淡紫色")
+
+    async def test_quoted_question_does_not_disqualify_evidence(self):
+        # 望山引用了她上一句「适配什么？」再补「视频」——整行带问号，但正文是陈述
+        rows = [self.row("[引用 洛水：你那个适配什么？] @洛水 视频适配", mid="h1")]
+        drafts = [MemoryDraft(text="望山要视频适配", subject="123", evidence_msg_ids=["0"])]
+        await self.mem._prepare_drafts(drafts, rows)
+        self.assertEqual(len(drafts), 1)
+
+    async def test_plain_question_evidence_still_rejected(self):
+        rows = [self.row("你那个适配什么？", mid="h1")]
+        drafts = [MemoryDraft(text="望山要视频适配", subject="123", evidence_msg_ids=["0"])]
+        await self.mem._prepare_drafts(drafts, rows)
+        self.assertEqual(drafts, [])
+
+    async def test_interaction_summary_passes_with_bot_support(self):
+        # 真实案例：草稿是双方两句话的总结，单靠人类那句覆盖不到 75%
+        rows = [self.row("洛水我要听letmego", mid="h1"),
+                self.row("好，你等着，我去B站把它扒下来，转成语音条。", sid="bot", name="洛水", mid="b1")]
+        drafts = [MemoryDraft(text="望山让洛水从B站下载歌曲《letmego》并转成语音条，洛水答应了。",
+                              subject="123", evidence_msg_ids=["0", "1"])]
+        await self.mem._prepare_drafts(drafts, rows)
+        self.assertEqual(len(drafts), 1)
+        self.assertEqual(drafts[0].subject_key, "123")
+        # 口吻是第一人称「我」，不是「洛水」
+        self.assertEqual(drafts[0].text,
+                         "望山让我从B站下载歌曲《letmego》并转成语音条，我答应了。")
+
+    async def test_human_only_summary_stays_strict(self):
+        # 没有她的发言作依据时，覆盖率门槛不变，还是会被拒
+        rows = [self.row("洛水我要听letmego", mid="h1")]
+        drafts = [MemoryDraft(text="望山让洛水从B站下载歌曲《letmego》并转成语音条，洛水答应了。",
+                              subject="123", evidence_msg_ids=["0"])]
+        await self.mem._prepare_drafts(drafts, rows)
+        self.assertEqual(drafts, [])
+
+    async def test_bot_row_cannot_support_human_fact(self):
+        rows = [self.row("望山喜欢喝茶", sid="bot", name="洛水", mid="b1")]
+        drafts = [MemoryDraft(text="望山喜欢喝茶", subject="123", evidence_msg_ids=["0"])]
+        await self.mem._prepare_drafts(drafts, rows)
+        self.assertEqual(drafts, [])
+
+    async def test_interaction_evidence_keeps_only_human_rows(self):
+        rows = [self.row("我最近特别喜欢看流星", mid="h1"),
+                self.row("那下次有流星雨的时候，我陪你一起看", sid="bot", name="洛水", mid="b1")]
+        drafts = [MemoryDraft(text="望山喜欢看流星", subject="123", evidence_msg_ids=["0", "1"])]
+        await self.mem._prepare_drafts(drafts, rows)
+        self.assertEqual(len(drafts), 1)
+        self.assertEqual(drafts[0].subject_key, "123")
+        self.assertEqual(drafts[0].evidence_msg_ids, ["h1"])
+
+    async def test_note_bot_reply_archives_and_enters_turns(self):
+        from astrbot.api.message_components import Plain
+        result = types.SimpleNamespace(chain=[Plain(text="我比较喜欢淡紫色")])
+        ev = types.SimpleNamespace(get_result=lambda: result, get_group_id=lambda: "",
+                                   get_sender_id=lambda: "123", get_platform_name=lambda: "qq",
+                                   unified_msg_origin="aiocqhttp:FriendMessage:123")
+        await self.mem.note_bot_reply(ev)
+        row = await self.store.fetch_one("SELECT * FROM msg_archive WHERE sender_id='bot'")
+        self.assertEqual(row["text"], "我比较喜欢淡紫色")
+        self.assertEqual((row["session_id"], row["session_kind"]), ("123", "private"))
+        # after_message_sent 触发多次也不重复写
+        await self.mem.note_bot_reply(ev)
+        self.assertEqual(await self.store.scalar(
+            "SELECT COUNT(*) FROM msg_archive WHERE sender_id='bot'"), 1)
+        # 进 turns 时是 assistant 角色
+        self.mem.extractor.extract = AsyncMock(return_value=[])
+        self.mem.extractor.last_ok = True
+        await self.mem._extract_session("123", force=True)
+        turns = self.mem.extractor.extract.call_args.args[0]
+        self.assertEqual(turns[0]["role"], "assistant")
+
+    async def test_note_bot_reply_empty_chain_writes_nothing(self):
+        result = types.SimpleNamespace(chain=[])
+        ev = types.SimpleNamespace(get_result=lambda: result, get_group_id=lambda: "",
+                                   get_sender_id=lambda: "123", get_platform_name=lambda: "qq",
+                                   unified_msg_origin="aiocqhttp:FriendMessage:123")
+        await self.mem.note_bot_reply(ev)
+        self.assertEqual(await self.store.scalar(
+            "SELECT COUNT(*) FROM msg_archive WHERE sender_id='bot'"), 0)
+
     async def test_unsupported_fact_and_negation_flip_rejected(self):
         for fact, evidence in (("望山会开直升飞机", "我今天很累"), ("望山喜欢喝茶", "我不喜欢喝茶")):
             drafts = [MemoryDraft(text=fact, subject="123", evidence_msg_ids=["0"])]

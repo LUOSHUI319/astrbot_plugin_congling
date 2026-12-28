@@ -71,7 +71,8 @@ events.MessageChain = list
 
 
 class Filters:
-    EventMessageType = types.SimpleNamespace(ALL="all")
+    EventMessageType = types.SimpleNamespace(ALL="all", GROUP_MESSAGE="group",
+                                             PRIVATE_MESSAGE="private")
 
     def __getattr__(self, name):
         return lambda *args, **kwargs: lambda fn: fn
